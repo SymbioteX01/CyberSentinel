@@ -36,6 +36,16 @@ Offline-first, AI-assisted, explainable cybersecurity intelligence platform desi
 - **OS / CPU / RAM:** Windows 10 Pro, Intel i3-5005U (2C/4T), `7.91 GB` RAM, Intel HD 5500 (CPU-only, no CUDA), `43.94 GB` free SSD.
 - Default resource profile is `CS_PROFILE=lean`. Do not run Docker, frontend builds, backend tests, and ML training concurrently on 8 GB hosts.
 
+## Issue #8 Processing Pipeline (Implemented)
+
+`UPLOAD → QUARANTINE → QUEUE → CLAIM → VALIDATE → PARSE → NORMALISE → PARQUET → DUCKDB → API → SOC UI`
+
+- **Worker:** `python -m app.worker` (single lean worker default; `FOR UPDATE SKIP LOCKED` on PostgreSQL, atomic conditional update on SQLite, lease recovery, SHA-256 quarantine integrity check, crash-after-rename reconciliation).
+- **Ingestion APIs:** `POST /api/v1/ingestion/uploads`, `POST /api/v1/ingestion/uploads/{job_id}/queue`, `GET /api/v1/ingestion/uploads`, `GET /api/v1/ingestion/uploads/{job_id}`, `GET /api/v1/ingestion/uploads/{job_id}/status`.
+- **Analytics APIs (read-only DuckDB):** `GET /api/v1/analytics/{job_id}/{summary|protocols|endpoints|time-windows|candidates}`.
+- **Storage layout:** `data/{incoming,quarantine,validated,processed}` and `data/parquet/{staging,events}/<ingestion_id>/<profile>/`.
+- **Pending verification / deferred:** Live PostgreSQL 16 migrations (`0001`–`0003`) & native `SKIP LOCKED` concurrency tests (Docker Desktop kept stopped on 7.91 GB RAM); hardened Zeek/Suricata PCAP sandbox (Issue `#9`).
+
 ## Security Notice
 
 - Never commit `.env`, credentials, raw PCAPs, or sensitive logs.
