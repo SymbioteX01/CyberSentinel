@@ -10,7 +10,7 @@ Design rules:
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from sqlalchemy import (
     BigInteger,
@@ -32,7 +32,7 @@ from app.core.db import Base, IPAddress, JSONBCompat
 
 
 def _utcnow() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def _uuid() -> uuid.UUID:

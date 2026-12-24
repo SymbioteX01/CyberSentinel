@@ -7,9 +7,8 @@ Create Date: 2026-12-22
 
 from __future__ import annotations
 
-from alembic import op
-
 import app.models  # noqa: F401
+from alembic import op
 from app.core.db import Base
 
 revision = "0001_initial_schema"

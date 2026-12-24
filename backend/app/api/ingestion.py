@@ -11,7 +11,7 @@ from sqlalchemy import desc, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.api.deps import require_roles
+from app.api.deps import require_admin_or_analyst, require_any_role
 from app.core.config import get_settings
 from app.core.db import get_db
 from app.models.entities import IngestionJob, User
@@ -90,7 +90,7 @@ def _to_response(job: IngestionJob, *, duplicate: bool = False) -> IngestionJobR
 async def upload_telemetry(
     response: Response,
     file: UploadFile = File(...),
-    user: User = Depends(require_roles("admin", "analyst")),
+    user: User = Depends(require_admin_or_analyst),
     db: Session = Depends(get_db),
 ) -> IngestionJobResponse:
     settings = get_settings()
@@ -200,7 +200,7 @@ def list_uploads(
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     job_status: str | None = Query(default=None, alias="status", max_length=32),
-    _user: User = Depends(require_roles("admin", "analyst", "auditor")),
+    _user: User = Depends(require_any_role),
     db: Session = Depends(get_db),
 ) -> list[IngestionJobResponse]:
     stmt = select(IngestionJob).order_by(desc(IngestionJob.created_at)).offset(offset).limit(limit)
@@ -213,7 +213,7 @@ def list_uploads(
 @router.get("/uploads/{job_id}", response_model=IngestionJobResponse)
 def get_upload(
     job_id: uuid.UUID,
-    _user: User = Depends(require_roles("admin", "analyst", "auditor")),
+    _user: User = Depends(require_any_role),
     db: Session = Depends(get_db),
 ) -> IngestionJobResponse:
     job = db.get(IngestionJob, job_id)
@@ -225,7 +225,7 @@ def get_upload(
 @router.get("/uploads/{job_id}/status", response_model=IngestionStatusResponse)
 def get_upload_status(
     job_id: uuid.UUID,
-    _user: User = Depends(require_roles("admin", "analyst", "auditor")),
+    _user: User = Depends(require_any_role),
     db: Session = Depends(get_db),
 ) -> IngestionStatusResponse:
     job = db.get(IngestionJob, job_id)

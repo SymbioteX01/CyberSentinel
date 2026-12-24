@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy import desc, select, update
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user, require_roles
+from app.api.deps import get_current_user, require_admin_or_auditor
 from app.core.config import get_settings
 from app.core.db import get_db
 from app.core.security import (
@@ -65,7 +65,7 @@ def _clear_refresh_cookie(response: Response) -> None:
 
 
 def _as_utc(dt: datetime) -> datetime:
-    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
 
 
 @router.post("/auth/login", response_model=TokenResponse)
@@ -75,7 +75,7 @@ def login(
     response: Response,
     db: Session = Depends(get_db),
 ) -> TokenResponse:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     user = db.execute(select(User).where(User.username == payload.username)).scalar_one_or_none()
 
     if user is None or not user.is_active:
@@ -167,7 +167,7 @@ def refresh_session(
     if not refresh_cookie:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Refresh token missing")
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     token_hash = hash_token(refresh_cookie)
     record = db.execute(
         select(RefreshToken).where(RefreshToken.token_hash == token_hash)
@@ -242,7 +242,7 @@ def logout(
             select(RefreshToken).where(RefreshToken.token_hash == hash_token(refresh_cookie))
         ).scalar_one_or_none()
         if record is not None and record.revoked_at is None:
-            record.revoked_at = datetime.now(timezone.utc)
+            record.revoked_at = datetime.now(UTC)
             db.commit()
             write_audit_event(
                 db,
@@ -265,7 +265,7 @@ def me(user: User = Depends(get_current_user)) -> UserSummary:
 def list_audit_logs(
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
-    _user: User = Depends(require_roles("admin", "auditor")),
+    _user: User = Depends(require_admin_or_auditor),
     db: Session = Depends(get_db),
 ) -> dict:
     chain_valid, total_entries, broken_at_id = verify_audit_chain(db)

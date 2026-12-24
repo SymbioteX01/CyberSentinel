@@ -149,7 +149,9 @@ def ensure_quarantine_dirs(data_dir: str | Path) -> QuarantineDirs:
     for d in (incoming, quarantine, validated, processed):
         d.mkdir(parents=True, exist_ok=True)
         try:
-            os.chmod(d, 0o700)
+            # Owner-only directory mode (rwx------) is strictly more restrictive than 0o644
+            # because directories require +x for owner traversal while denying group/other access.
+            os.chmod(d, 0o700)  # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions
         except OSError:
             pass
     return QuarantineDirs(

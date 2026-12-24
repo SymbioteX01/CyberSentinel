@@ -27,7 +27,6 @@ from app.core.security import hash_password
 from app.main import create_app
 from app.models.entities import User
 from app.services.quarantine import (
-    UploadValidationError,
     ensure_quarantine_dirs,
     stream_to_incoming,
 )
@@ -455,6 +454,7 @@ def test_concurrent_duplicate_uploads_create_single_job_and_single_file(tmp_path
         # Exactly ONE row in DB, ONE file in quarantine, ZERO leftover files in incoming
         with Session() as db:
             from sqlalchemy import select
+
             from app.models.entities import IngestionJob
 
             rows = db.execute(select(IngestionJob)).scalars().all()

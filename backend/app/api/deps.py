@@ -70,3 +70,8 @@ def require_roles(*allowed_roles: str) -> Callable[..., User]:
         return user
 
     return _checker
+
+
+require_admin_or_auditor = require_roles("admin", "auditor")
+require_admin_or_analyst = require_roles("admin", "analyst")
+require_any_role = require_roles("admin", "analyst", "auditor")
