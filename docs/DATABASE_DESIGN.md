@@ -118,13 +118,22 @@ users ──< refresh_tokens
 - **Application startup:** `create_app()` never executes DDL outside Alembic.
 
 ### Legacy Database Recovery (Pre-Repair `0001`)
-Earlier revisions of `0001_initial_schema.py` called `Base.metadata.create_all()`. If an existing disposable/legacy database was created with the full 38-column `ingestion_jobs` schema before `0002–0004` were recorded in `alembic_version`, run:
+> **WARNING:** `alembic stamp head` is **not** a schema migration — it only writes the revision identifier into `alembic_version`. A successful `alembic stamp head` does **not** prove schema compatibility and must **never** be applied blindly to an existing database created with `Base.metadata.create_all()`.
+
+Earlier revisions of `0001_initial_schema.py` called `Base.metadata.create_all()`. In particular, a `create_all()` database can differ from the Alembic `0001 → 0004` head schema (for example, having only a unique index `ix_ingestion_jobs_file_sha256` instead of the named constraint `uq_ingestion_jobs_file_sha256`, omitting PostgreSQL `server_default` clauses, or — if created outside the old `0001` migration — retaining `UPDATE`/`DELETE` privileges for `cs_app`).
+
+Before running `alembic stamp head`, operators **must** verify against revision `0004_packet_sandbox_metadata` that:
+
+1. The named unique constraint `uq_ingestion_jobs_file_sha256` exists on `ingestion_jobs(file_sha256)` (not merely a unique index).
+2. Expected PostgreSQL `server_default` values match the migration-head definitions.
+3. The `cs_app` role has **only** `INSERT` and `SELECT` privileges on `audit_logs` and `incident_notes`, with `UPDATE` and `DELETE` revoked.
+4. All expected 21 tables, primary keys, foreign keys (including `ON DELETE` rules), `UNIQUE` constraints, `CHECK` constraints, indexes, and other migration-head schema objects exist.
+
+If any difference is found, take a full database backup and perform a controlled schema reconciliation (or rebuild cleanly for disposable environments) **before** stamping:
 
 ```bash
 alembic stamp head
 ```
-
-after verifying the schema matches revision `0004_packet_sandbox_metadata`. Do **not** run `alembic stamp head` on a partially migrated database without inspecting its columns and constraints first.
 
 ### Verification Status
 - **PostgreSQL 19.0 (native Windows disposable cluster):** Verified `history`, `current`, `upgrade head` (`0001 → 0004`), `downgrade base` (`0` remaining app tables), re-upgrade schema parity, idempotent app startup, legacy `stamp head`, concurrent `UNIQUE` contention (`file_sha256`), `FOR UPDATE SKIP LOCKED`, `pg_advisory_xact_lock` audit chain serialization, and `cs_app` immutability (`DELETE`/`UPDATE` denied on `audit_logs` and `incident_notes`).
