@@ -1,4 +1,4 @@
-"""End-to-end streaming worker orchestrating queue -> parse -> normalise -> Parquet.
+"""End-to-end streaming worker orchestrating queue -> (sandbox for PCAP) -> parse -> normalise -> Parquet.
 
 Crash-recovery & idempotency note:
     Filesystem rename (`os.replace`) and PostgreSQL commit are NOT one atomic
@@ -16,6 +16,7 @@ import logging
 import time
 import uuid
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +39,17 @@ from app.services.parquet_writer import (
     DuplicatePublicationError,
     ParquetWriteError,
     parquet_dataset_paths,
+)
+from app.services.pcap_validator import PcapValidationError, validate_pcap_file
+from app.services.sandbox_protocol import (
+    ENGINE_CONFIG_VERSION,
+    RULESET_VERSION,
+    EngineMode,
+    SandboxClient,
+    SandboxJobManifest,
+    SandboxSecurityError,
+    SandboxUnavailableError,
+    UnavailableSandboxClient,
 )
 from app.services.streaming_parser import StreamLimitError, iter_parsed_batches
 
@@ -63,6 +75,15 @@ def _sha256_file(path: Path) -> str:
         while chunk := fh.read(65_536):
             h.update(chunk)
     return h.hexdigest()
+
+
+def _parse_iso_dt(raw: str | None) -> datetime | None:
+    if not raw:
+        return None
+    try:
+        return datetime.fromisoformat(raw)
+    except ValueError:
+        return None
 
 
 def _resolve_quarantine_file(data_dir: Path, storage_uri: str) -> Path:
@@ -154,11 +175,17 @@ def process_one_job(
     max_line_bytes: int = 1_048_576,
     max_uncompressed_bytes: int = 524_288_000,
     max_records_per_batch: int = 50_000,
+    max_capture_bytes: int = 262_144_000,
+    max_packets: int = 200_000,
+    sandbox_timeout_seconds: int = 120,
     backoff_base_seconds: int = 5,
     target_profile: FeatureProfile | None = None,
+    sandbox_client: SandboxClient | None = None,
 ) -> ProcessOutcome | None:
     """Recover expired leases, claim at most one queued job, and process it end-to-end."""
     root = Path(data_dir).resolve()
+    sb_client: SandboxClient = sandbox_client or UnavailableSandboxClient()
+
     with session_factory() as db:
         recover_expired_leases(db)
         job = claim_next_job(db, worker_id=worker_id, lease_seconds=lease_seconds)
@@ -173,19 +200,14 @@ def process_one_job(
             if recovered is not None:
                 return _reconcile_completed(db, job, worker_id, recovered, started)
 
-            # 2. PCAP requires isolated packet-sandbox (Issue #9)
+            # 2. Resolve source format
             try:
                 src_format = SourceFormat(job.source_format)
             except ValueError as exc:
                 reject_job(db, job_id, worker_id, reason=f"Unsupported source_format: {exc}")
                 return ProcessOutcome(job_id=job_id, status="REJECTED", error=str(exc))
 
-            if src_format == SourceFormat.PCAP:
-                msg = "PCAP requires isolated packet-sandbox processing (scheduled in Issue #9)"
-                reject_job(db, job_id, worker_id, reason=msg)
-                return ProcessOutcome(job_id=job_id, status="REJECTED", error=msg)
-
-            # 3. Verify quarantined evidence integrity before parsing
+            # 3. Verify quarantined evidence integrity before parsing or sandbox execution
             qpath = _resolve_quarantine_file(root, job.storage_uri)
             actual_sha = _sha256_file(qpath)
             if actual_sha != job.file_sha256:
@@ -195,7 +217,78 @@ def process_one_job(
 
             mark_processing(db, job_id, worker_id)
 
-            # 4. Stream parse -> normalise -> atomic bounded-memory Parquet write
+            # 4. Route PCAP/PCAPNG strictly through isolated static sibling sandbox
+            input_sources: list[tuple[Path, SourceFormat]] = []
+            sandbox_observed: list[str] = []
+            if src_format == SourceFormat.PCAP:
+                pcap_info = validate_pcap_file(
+                    qpath, max_bytes=max_capture_bytes, max_packets=max_packets
+                )
+                engine_mode = EngineMode(job.processing_engine or EngineMode.BOTH.value)
+                sb_job_id = uuid.uuid4()
+                manifest = SandboxJobManifest(
+                    sandbox_job_id=str(sb_job_id),
+                    upload_job_id=str(job_id),
+                    input_sha256=actual_sha,
+                    input_filename=f"{sb_job_id}.{pcap_info.capture_format}",
+                    capture_format=pcap_info.capture_format,
+                    engine_mode=engine_mode,
+                    engine_config_version=ENGINE_CONFIG_VERSION,
+                    ruleset_version=RULESET_VERSION,
+                    timeout_seconds=sandbox_timeout_seconds,
+                    max_output_bytes=max_uncompressed_bytes,
+                    max_line_bytes=max_line_bytes,
+                    max_records=max_records_per_batch,
+                )
+                job.capture_format = pcap_info.capture_format
+                job.processing_engine = engine_mode.value
+                job.engine_configuration_version = ENGINE_CONFIG_VERSION
+                job.ruleset_version = RULESET_VERSION
+                job.sandbox_job_id = sb_job_id
+                db.commit()
+
+                sb_out = sb_client.execute_job(
+                    manifest=manifest,
+                    capture_path=qpath,
+                    data_dir=root,
+                )
+                job.engine_version = sb_out.engine_version
+                job.sandbox_started_at = _parse_iso_dt(sb_out.started_at_utc)
+                job.sandbox_completed_at = _parse_iso_dt(sb_out.completed_at_utc)
+                job.sandbox_exit_code = sb_out.exit_code
+                job.sandbox_failure_reason = sb_out.failure_reason
+                job.output_manifest_sha256 = sb_out.output_manifest_sha256
+                job.zeek_output_sha256 = sb_out.zeek_output_sha256
+                job.suricata_output_sha256 = sb_out.suricata_output_sha256
+                db.commit()
+
+                if sb_out.exit_code != 0 or sb_out.status != "completed":
+                    reason = sb_out.failure_reason or f"Sandbox exited with code {sb_out.exit_code}"
+                    updated = fail_job(
+                        db,
+                        job_id,
+                        worker_id,
+                        error_message=reason,
+                        backoff_base_seconds=backoff_base_seconds,
+                    )
+                    return ProcessOutcome(job_id=job_id, status=updated.status, error=reason)
+
+                sandbox_observed = list(sb_out.observed_files)
+                if "conn.log" in sb_out.zeek_logs:
+                    input_sources.append((sb_out.zeek_logs["conn.log"], SourceFormat.ZEEK_JSON))
+                if sb_out.suricata_eve_path is not None:
+                    input_sources.append((sb_out.suricata_eve_path, SourceFormat.SURICATA_EVE))
+
+                if not input_sources:
+                    msg = "Sandbox completed but produced no flow logs (conn.log or eve.json)"
+                    summary = dict(job.error_summary or {})
+                    summary["sandbox"] = {"observed_files": sandbox_observed}
+                    reject_job(db, job_id, worker_id, reason=msg, error_summary=summary)
+                    return ProcessOutcome(job_id=job_id, status="REJECTED", error=msg)
+            else:
+                input_sources.append((qpath, src_format))
+
+            # 5. Stream parse -> normalise -> atomic bounded-memory Parquet write
             total_seen = 0
             accepted = 0
             rejected = 0
@@ -207,48 +300,48 @@ def process_one_job(
             chosen_profile: FeatureProfile | None = target_profile
 
             try:
-                for batch in iter_parsed_batches(
-                    qpath,
-                    src_format,
-                    batch_size=batch_size,
-                    max_line_bytes=max_line_bytes,
-                    max_uncompressed_bytes=max_uncompressed_bytes,
-                    max_records=max_records_per_batch,
-                ):
-                    batch_count += 1
-                    total_seen += batch.total_seen
-                    rejected += batch.rejected
+                for source_path, parse_fmt in input_sources:
+                    for batch in iter_parsed_batches(
+                        source_path,
+                        parse_fmt,
+                        batch_size=batch_size,
+                        max_line_bytes=max_line_bytes,
+                        max_uncompressed_bytes=max_uncompressed_bytes,
+                        max_records=max_records_per_batch,
+                    ):
+                        batch_count += 1
+                        total_seen += batch.total_seen
+                        rejected += batch.rejected
 
-                    for m in batch.malformed:
-                        if len(malformed_samples) < _MAX_MALFORMED_SAMPLES:
-                            malformed_samples.append(
-                                {
-                                    "ref": m.record_ref,
-                                    "code": m.reason_code,
-                                    "detail": m.detail,
-                                }
-                            )
+                        for m in batch.malformed:
+                            if len(malformed_samples) < _MAX_MALFORMED_SAMPLES:
+                                malformed_samples.append(
+                                    {
+                                        "ref": m.record_ref,
+                                        "code": m.reason_code,
+                                        "detail": m.detail,
+                                    }
+                                )
 
-                    for parsed in batch.records:
-                        norm = normalize_record(job_id, parsed)
-                        if writer is None:
-                            if chosen_profile is None:
-                                chosen_profile = norm.feature_profile or FeatureProfile.MINIMAL
-                            writer = AtomicParquetWriter(
-                                data_dir=root,
-                                ingestion_id=job_id,
-                                profile=chosen_profile,
-                                batch_size=batch_size,
-                            )
-                        writer.write_record(norm)
-                        accepted += 1
-                        if norm.is_eligible:
-                            eligible += 1
-                        else:
-                            ineligible += 1
+                        for parsed in batch.records:
+                            norm = normalize_record(job_id, parsed)
+                            if writer is None:
+                                if chosen_profile is None:
+                                    chosen_profile = norm.feature_profile or FeatureProfile.MINIMAL
+                                writer = AtomicParquetWriter(
+                                    data_dir=root,
+                                    ingestion_id=job_id,
+                                    profile=chosen_profile,
+                                    batch_size=batch_size,
+                                )
+                            writer.write_record(norm)
+                            accepted += 1
+                            if norm.is_eligible:
+                                eligible += 1
+                            else:
+                                ineligible += 1
 
-                    # Renew worker lease between batches
-                    renew_lease(db, job_id, worker_id, lease_seconds=lease_seconds)
+                        renew_lease(db, job_id, worker_id, lease_seconds=lease_seconds)
 
                 if writer is None or accepted == 0:
                     if writer is not None:
@@ -262,6 +355,8 @@ def process_one_job(
                         "rejected": rejected,
                         "malformed_samples": malformed_samples,
                     }
+                    if sandbox_observed:
+                        summary["sandbox"] = {"observed_files": sandbox_observed}
                     reject_job(db, job_id, worker_id, reason=msg, error_summary=summary)
                     return ProcessOutcome(
                         job_id=job_id, status="REJECTED", rejected_count=rejected, error=msg
@@ -297,6 +392,8 @@ def process_one_job(
                 "output_sha256": published.sha256,
                 "recovered_from_disk": False,
             }
+            if sandbox_observed:
+                summary["sandbox"] = {"observed_files": sandbox_observed}
 
             complete_job(
                 db,
@@ -318,12 +415,14 @@ def process_one_job(
                 duration_ms=duration_ms,
             )
 
-        except (StreamLimitError, ValueError) as exc:
+        except (PcapValidationError, SandboxSecurityError, StreamLimitError, ValueError) as exc:
             logger.warning("Job %s rejected: %s", job_id, exc)
+            job.sandbox_failure_reason = str(exc) if src_format == SourceFormat.PCAP else None
             reject_job(db, job_id, worker_id, reason=str(exc))
             return ProcessOutcome(job_id=job_id, status="REJECTED", error=str(exc))
-        except (OSError, ParquetWriteError) as exc:
-            logger.exception("Job %s transient/storage failure", job_id)
+        except (SandboxUnavailableError, OSError, ParquetWriteError) as exc:
+            logger.warning("Job %s transient/sandbox failure: %s", job_id, exc)
+            job.sandbox_failure_reason = str(exc)
             updated = fail_job(
                 db,
                 job_id,

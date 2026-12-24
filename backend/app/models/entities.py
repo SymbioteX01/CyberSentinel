@@ -135,6 +135,24 @@ class IngestionJob(Base):
         DateTime(timezone=True), nullable=True, index=True
     )
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Packet sandbox provenance (nullable for non-PCAP uploads)
+    capture_format: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    processing_engine: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    engine_version: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    engine_configuration_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    ruleset_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    sandbox_job_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True, index=True)
+    sandbox_started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    sandbox_completed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    sandbox_exit_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    sandbox_failure_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    output_manifest_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    zeek_output_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    suricata_output_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     total_records: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     parsed_records: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     malformed_records: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
