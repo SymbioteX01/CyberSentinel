@@ -98,3 +98,34 @@ users ──< refresh_tokens
 
 - **Least-Privilege Roles:** `cs_migrator` (Alembic DDL only) vs `cs_app` (DML only; **no `UPDATE`/`DELETE`** on `audit_logs` and `incident_notes`; no `DROP`/`ALTER`).
 - **Key Indexes:** B-tree on `ingestion_jobs(file_sha256)`, `flagged_events(ts_start_utc)`, `alerts(status, severity, budget_bucket_hour)`, `episodes(entity_ip, window_start_utc)`; PostgreSQL `INET` indexing on IP columns; selective GIN only on `threat_intel_entries(metadata)`.
+
+---
+
+## 5. Alembic Migration Sequence & Operational Notes
+
+### Migration Chain (`0001 → 0004`)
+| Revision | Down Revision | Responsibility |
+| :--- | :--- | :--- |
+| `0001_initial_schema` | `<base>` | Frozen explicit DDL creating the original **21 tables**, PKs, FKs, indexes, and PostgreSQL `REVOKE UPDATE, DELETE` grants on `audit_logs` / `incident_notes` for `cs_app`. `ingestion_jobs` has only its initial 17 columns (non-unique `ix_ingestion_jobs_file_sha256`). Does **not** call `Base.metadata.create_all()`. |
+| `0002_unique_ingestion_sha256` | `0001_initial_schema` | Adds database-level `UNIQUE` constraint `uq_ingestion_jobs_file_sha256` on `ingestion_jobs(file_sha256)`. |
+| `0003_ingestion_job_queue` | `0002_unique_ingestion_sha256` | Adds 8 job-queue/Parquet columns (`parquet_sha256`, `feature_profile`, `worker_id`, `lease_expires_at`, `attempt_count`, `max_attempts`, `next_attempt_at`, `last_error`), 3 queue indexes, and PostgreSQL check constraint `ck_ingestion_jobs_status`. |
+| `0004_packet_sandbox_metadata` | `0003_ingestion_job_queue` | Adds 13 packet-sandbox provenance columns (`capture_format`, `processing_engine`, `engine_version`, `engine_configuration_version`, `ruleset_version`, `sandbox_job_id`, `sandbox_started_at`, `sandbox_completed_at`, `sandbox_exit_code`, `sandbox_failure_reason`, `output_manifest_sha256`, `zeek_output_sha256`, `suricata_output_sha256`) and `ix_ingestion_jobs_sandbox_job_id`. |
+
+### Standard Commands
+- **Upgrade fresh DB:** `alembic upgrade head` (using `DATABASE_MIGRATOR_URL` as `cs_migrator`).
+- **Downgrade all app tables:** `alembic downgrade base` (drops all 21 application tables cleanly in reverse FK order).
+- **Check state:** `alembic current` and `alembic history`.
+- **Application startup:** `create_app()` never executes DDL outside Alembic.
+
+### Legacy Database Recovery (Pre-Repair `0001`)
+Earlier revisions of `0001_initial_schema.py` called `Base.metadata.create_all()`. If an existing disposable/legacy database was created with the full 38-column `ingestion_jobs` schema before `0002–0004` were recorded in `alembic_version`, run:
+
+```bash
+alembic stamp head
+```
+
+after verifying the schema matches revision `0004_packet_sandbox_metadata`. Do **not** run `alembic stamp head` on a partially migrated database without inspecting its columns and constraints first.
+
+### Verification Status
+- **PostgreSQL 19.0 (native Windows disposable cluster):** Verified `history`, `current`, `upgrade head` (`0001 → 0004`), `downgrade base` (`0` remaining app tables), re-upgrade schema parity, idempotent app startup, legacy `stamp head`, concurrent `UNIQUE` contention (`file_sha256`), `FOR UPDATE SKIP LOCKED`, `pg_advisory_xact_lock` audit chain serialization, and `cs_app` immutability (`DELETE`/`UPDATE` denied on `audit_logs` and `incident_notes`).
+- **PostgreSQL 16 (target deployment version):** Pending external verification (not installed on the local development host). Do not treat PostgreSQL 19.0 results as PostgreSQL 16 verification.
