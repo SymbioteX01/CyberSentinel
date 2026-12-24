@@ -1,0 +1,6 @@
+# CyberSentinel Edge v2.0 — Local MVP Suricata Rules Bundle (local-mvp-v1.0.0)
+# NOTE: Absence of a rule match does NOT prove captured traffic is benign.
+# Add reviewed, versioned institutional rules here only via change control.
+
+# Diagnostic placeholder: detects ICMP echo requests to RFC1918 lab hosts for authorised replay checks.
+alert icmp any any -> $HOME_NET any (msg:"CS-LAB ICMP Echo Request observed"; itype:8; sid:9000001; rev:1;)

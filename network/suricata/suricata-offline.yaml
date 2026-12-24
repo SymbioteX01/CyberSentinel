@@ -1,0 +1,55 @@
+%YAML 1.1
+---
+# CyberSentinel Edge v2.0 — Offline Suricata Configuration (v1.0.0)
+# Local versioned rules only; zero auto-download or live updates.
+
+vars:
+  address-groups:
+    HOME_NET: "[10.0.0.0/8,172.16.0.0/12,192.168.0.0/16]"
+    EXTERNAL_NET: "any"
+
+default-rule-path: /etc/suricata/rules
+rule-files:
+  - local-mvp.rules
+
+logging:
+  default-log-level: warning
+  outputs:
+    - console:
+        enabled: yes
+
+outputs:
+  - eve-log:
+      enabled: yes
+      filetype: regular
+      filename: eve.json
+      types:
+        - alert:
+            tagged-packets: no
+        - anomaly:
+            enabled: yes
+        - flow
+        - dns:
+            query: yes
+            answer: yes
+        - http:
+            extended: no
+        - tls:
+            extended: no
+        - fileinfo:
+            force-magic: no
+
+app-layer:
+  protocols:
+    tls:
+      enabled: yes
+    http:
+      enabled: yes
+    dns:
+      tcp:
+        enabled: yes
+      udp:
+        enabled: yes
+
+runmode: single
+max-pending-packets: 256
