@@ -25,8 +25,13 @@ from app.services.quarantine import (
     stream_to_incoming,
     validate_staged_upload,
 )
+from app.services.sandbox_protocol import EngineMode
 
 router = APIRouter(prefix="/api/v1/ingestion", tags=["ingestion"])
+
+
+class QueueUploadRequest(BaseModel):
+    engine_mode: EngineMode | None = None
 
 
 class IngestionJobResponse(BaseModel):
@@ -41,6 +46,18 @@ class IngestionJobResponse(BaseModel):
     dataset_ready: bool = False
     parquet_sha256: str | None = None
     feature_profile: str | None = None
+    capture_format: str | None = None
+    processing_engine: str | None = None
+    engine_version: str | None = None
+    ruleset_version: str | None = None
+    sandbox_job_id: str | None = None
+    sandbox_started_at: datetime | None = None
+    sandbox_completed_at: datetime | None = None
+    sandbox_exit_code: int | None = None
+    sandbox_failure_reason: str | None = None
+    output_manifest_sha256: str | None = None
+    zeek_output_sha256: str | None = None
+    suricata_output_sha256: str | None = None
     status: str
     attempt_count: int = 0
     max_attempts: int = 3
@@ -61,6 +78,11 @@ class IngestionStatusResponse(BaseModel):
     source_format: str
     dataset_ready: bool = False
     feature_profile: str | None = None
+    capture_format: str | None = None
+    processing_engine: str | None = None
+    engine_version: str | None = None
+    sandbox_exit_code: int | None = None
+    sandbox_failure_reason: str | None = None
     attempt_count: int = 0
     max_attempts: int = 3
     last_error: str | None = None
@@ -85,6 +107,18 @@ def _to_response(job: IngestionJob, *, duplicate: bool = False) -> IngestionJobR
         dataset_ready=(job.status == "COMPLETED" and bool(job.parquet_uri) and bool(job.feature_profile)),
         parquet_sha256=job.parquet_sha256,
         feature_profile=job.feature_profile,
+        capture_format=job.capture_format,
+        processing_engine=job.processing_engine,
+        engine_version=job.engine_version,
+        ruleset_version=job.ruleset_version,
+        sandbox_job_id=str(job.sandbox_job_id) if job.sandbox_job_id else None,
+        sandbox_started_at=job.sandbox_started_at,
+        sandbox_completed_at=job.sandbox_completed_at,
+        sandbox_exit_code=job.sandbox_exit_code,
+        sandbox_failure_reason=job.sandbox_failure_reason,
+        output_manifest_sha256=job.output_manifest_sha256,
+        zeek_output_sha256=job.zeek_output_sha256,
+        suricata_output_sha256=job.suricata_output_sha256,
         status=job.status,
         attempt_count=job.attempt_count,
         max_attempts=job.max_attempts,
@@ -220,6 +254,7 @@ async def upload_telemetry(
 )
 def queue_upload(
     job_id: uuid.UUID,
+    payload: QueueUploadRequest | None = None,
     user: User = Depends(require_admin_or_analyst),
     db: Session = Depends(get_db),
 ) -> IngestionStatusResponse:
@@ -230,6 +265,16 @@ def queue_upload(
         code = status.HTTP_404_NOT_FOUND if "not found" in msg.lower() else status.HTTP_409_CONFLICT
         raise HTTPException(status_code=code, detail=msg) from exc
 
+    if payload is not None and payload.engine_mode is not None:
+        if job.source_format != "pcap":
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="engine_mode is only valid for PCAP/PCAPNG uploads",
+            )
+        job.processing_engine = payload.engine_mode.value
+        db.commit()
+        db.refresh(job)
+
     write_audit_event(
         db,
         actor_user_id=user.id,
@@ -237,7 +282,10 @@ def queue_upload(
         resource_type="ingestion_job",
         resource_id=str(job.id),
         outcome="success",
-        details_json={"source_format": job.source_format},
+        details_json={
+            "source_format": job.source_format,
+            "processing_engine": job.processing_engine,
+        },
     )
     return IngestionStatusResponse(
         id=str(job.id),
@@ -245,6 +293,11 @@ def queue_upload(
         source_format=job.source_format,
         dataset_ready=(job.status == "COMPLETED" and bool(job.parquet_uri) and bool(job.feature_profile)),
         feature_profile=job.feature_profile,
+        capture_format=job.capture_format,
+        processing_engine=job.processing_engine,
+        engine_version=job.engine_version,
+        sandbox_exit_code=job.sandbox_exit_code,
+        sandbox_failure_reason=job.sandbox_failure_reason,
         attempt_count=job.attempt_count,
         max_attempts=job.max_attempts,
         last_error=job.last_error,
