@@ -308,8 +308,10 @@ def test_tampered_quarantine_and_pcap_safely_rejected(e2e):
     assert out_t is not None and out_t.status == "REJECTED"
     assert "SHA-256" in (out_t.error or "")
 
-    # PCAP rejected cleanly until Issue #9 sandbox
-    pcap = struct.pack("<IHHiIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1) + b"\x00" * 16
+    # PCAP fails closed when isolated packet-sandbox is unavailable (never runs on host)
+    pcap = struct.pack("<IHHiIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1) + struct.pack(
+        "<IIII", 1700000000, 0, 16, 16
+    ) + (b"\x00" * 16)
     r_p = c.post(
         "/api/v1/ingestion/uploads",
         headers=analyst,
@@ -317,7 +319,14 @@ def test_tampered_quarantine_and_pcap_safely_rejected(e2e):
     )
     assert r_p.status_code == 201
     pid = r_p.json()["id"]
-    c.post(f"/api/v1/ingestion/uploads/{pid}/queue", headers=analyst)
+    q_p = c.post(
+        f"/api/v1/ingestion/uploads/{pid}/queue",
+        headers=analyst,
+        json={"engine_mode": "ZEEK"},
+    )
+    assert q_p.status_code == 202
+    assert q_p.json()["processing_engine"] == "ZEEK"
     out_p = process_one_job(e2e["Session"], worker_id="w-p", data_dir=e2e["data_dir"])
-    assert out_p is not None and out_p.status == "REJECTED"
+    assert out_p is not None
+    assert out_p.status in {"QUEUED", "FAILED"}
     assert "packet-sandbox" in (out_p.error or "")

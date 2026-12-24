@@ -163,6 +163,7 @@ export function OverviewPage() {
               <tr>
                 <th className="px-4 py-2.5 font-medium">File</th>
                 <th className="px-4 py-2.5 font-medium">Format</th>
+                <th className="px-4 py-2.5 font-medium">Engine</th>
                 <th className="px-4 py-2.5 font-medium">Status</th>
                 <th className="px-4 py-2.5 font-medium">Accepted</th>
                 <th className="px-4 py-2.5 font-medium">Rejected</th>
@@ -176,7 +177,12 @@ export function OverviewPage() {
                   <td className="px-4 py-2.5 font-mono text-soc-text">
                     {job.original_filename_sanitized}
                   </td>
-                  <td className="px-4 py-2.5 text-soc-muted">{job.source_format}</td>
+                  <td className="px-4 py-2.5 text-soc-muted">
+                    {job.capture_format ?? job.source_format}
+                  </td>
+                  <td className="px-4 py-2.5 font-mono text-soc-muted">
+                    {job.processing_engine ?? "—"}
+                  </td>
                   <td className="px-4 py-2.5">
                     <span
                       className={`inline-block rounded border px-2 py-0.5 font-mono text-[10px] ${STATUS_BADGE[job.status]}`}

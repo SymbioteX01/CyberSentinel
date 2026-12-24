@@ -124,8 +124,8 @@ services:
   packet-sandbox:
     profiles: ["sandbox"]
     build:
-      context: ../../network/sandbox
-      dockerfile: Dockerfile
+      context: ../..
+      dockerfile: network/sandbox/Dockerfile
     container_name: cs-packet-sandbox
     restart: "no"
     # Strictly isolated offline container — ZERO network access, ZERO docker.sock
@@ -139,6 +139,9 @@ services:
       # Input is strictly read-only; output is a separate writable volume.
       - cs_spool_in:/spool/in:ro
       - cs_spool_out:/spool/out:rw
+      - ../../network/zeek/offline.zeek:/app/zeek/offline.zeek:ro
+      - ../../network/suricata/suricata-offline.yaml:/app/suricata/suricata-offline.yaml:ro
+      - ../../network/suricata/rules/local-mvp.rules:/etc/suricata/rules/local-mvp.rules:ro
     tmpfs:
       - /tmp:size=128m,noexec,nosuid,nodev
     mem_limit: ${SANDBOX_MEM_LIMIT:-768m}
