@@ -122,7 +122,19 @@ class IngestionJob(Base):
     file_size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
     storage_uri: Mapped[str] = mapped_column(String(512), nullable=False)
     parquet_uri: Mapped[str | None] = mapped_column(String(512), nullable=True)
-    status: Mapped[str] = mapped_column(String(32), nullable=False, default="QUEUED", index=True)
+    parquet_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    feature_profile: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="QUARANTINED", index=True)
+    worker_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, index=True
+    )
+    attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    max_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
+    next_attempt_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, index=True
+    )
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     total_records: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     parsed_records: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     malformed_records: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
@@ -130,6 +142,14 @@ class IngestionJob(Base):
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('QUARANTINED', 'QUEUED', 'VALIDATING', 'PROCESSING', "
+            "'COMPLETED', 'REJECTED', 'FAILED')",
+            name="ck_ingestion_jobs_status",
+        ),
+    )
 
 
 class Dataset(Base):
