@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  secret-scan:
+    name: Secret Scan (Gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  sast-semgrep:
+    name: SAST (Semgrep)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: semgrep/semgrep-action@v1
+        with:
+          config: >-
+            p/python
+            p/fastapi
+            p/typescript
+            p/react
+            p/secrets
+
+  python-checks:
+    name: Python Lint & Tests (core + backend)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Ruff and Pytest
+        run: pip install ruff pytest
+      - name: Ruff lint
+        run: |
+          if [ -d "packages/cybersentinel_core" ] || [ -d "backend" ]; then
+            ruff check packages backend
+          else
+            echo "No Python packages yet."
+          fi
+      - name: Test cybersentinel_core
+        run: |
+          if [ -d "packages/cybersentinel_core/tests" ]; then
+            pip install -e ./packages/cybersentinel_core
+            pytest packages/cybersentinel_core/tests -v
+          else
+            echo "cybersentinel_core not present yet."
+          fi
+      - name: Test backend
+        run: |
+          if [ -d "backend/tests" ]; then
+            pip install -e ./packages/cybersentinel_core
+            pip install -r backend/requirements.txt
+            pytest backend/tests -v
+          else
+            echo "backend not present yet."
+          fi
+
+  frontend-checks:
+    name: Frontend Lint, Typecheck & Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install, Typecheck & Test
+        run: |
+          if [ -f "frontend/package.json" ]; then
+            cd frontend
+            npm ci
+            npm run typecheck
+            npm test -- --run
+          else
+            echo "frontend not present yet."
+          fi

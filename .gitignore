@@ -1,0 +1,68 @@
+# Secrets & environment files (never commit real secrets)
+.env
+.env.*
+!.env.example
+
+# Runtime data, quarantined uploads, spool & Parquet telemetry
+data/
+!data/.gitkeep
+*.pcap
+*.pcapng
+*.cap
+*.log
+*.eve
+*.parquet
+*.db
+*.sqlite
+*.sqlite3
+
+# ML raw datasets, binary model artifacts & local run outputs
+ml/datasets/raw/
+ml/models/*
+!ml/models/.gitkeep
+ml/experiments/runs/
+*.pkl
+*.pickle
+*.joblib
+*.onnx
+*.pt
+*.pth
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Node / Frontend
+node_modules/
+frontend/dist/
+frontend/.vite/
+coverage/
+playwright-report/
+test-results/
+*.tsbuildinfo
+
+# Local certs & keys
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+
+# OS & IDE
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
