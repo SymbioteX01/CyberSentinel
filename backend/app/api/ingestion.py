@@ -16,6 +16,7 @@ from app.core.config import get_settings
 from app.core.db import get_db
 from app.models.entities import IngestionJob, User
 from app.services.audit import write_audit_event
+from app.services.job_queue import enqueue_job
 from app.services.quarantine import (
     UploadValidationError,
     ensure_quarantine_dirs,
@@ -37,7 +38,13 @@ class IngestionJobResponse(BaseModel):
     file_sha256: str
     file_size_bytes: int
     storage_uri: str
+    dataset_ready: bool = False
+    parquet_sha256: str | None = None
+    feature_profile: str | None = None
     status: str
+    attempt_count: int = 0
+    max_attempts: int = 3
+    last_error: str | None = None
     total_records: int
     parsed_records: int
     malformed_records: int
@@ -52,6 +59,11 @@ class IngestionStatusResponse(BaseModel):
     id: str
     status: str
     source_format: str
+    dataset_ready: bool = False
+    feature_profile: str | None = None
+    attempt_count: int = 0
+    max_attempts: int = 3
+    last_error: str | None = None
     total_records: int
     parsed_records: int
     malformed_records: int
@@ -70,7 +82,13 @@ def _to_response(job: IngestionJob, *, duplicate: bool = False) -> IngestionJobR
         file_sha256=job.file_sha256,
         file_size_bytes=job.file_size_bytes,
         storage_uri=job.storage_uri,
+        dataset_ready=(job.status == "COMPLETED" and bool(job.parquet_uri) and bool(job.feature_profile)),
+        parquet_sha256=job.parquet_sha256,
+        feature_profile=job.feature_profile,
         status=job.status,
+        attempt_count=job.attempt_count,
+        max_attempts=job.max_attempts,
+        last_error=job.last_error,
         total_records=job.total_records,
         parsed_records=job.parsed_records,
         malformed_records=job.malformed_records,
@@ -195,17 +213,67 @@ async def upload_telemetry(
         await file.close()
 
 
+@router.post(
+    "/uploads/{job_id}/queue",
+    response_model=IngestionStatusResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def queue_upload(
+    job_id: uuid.UUID,
+    user: User = Depends(require_admin_or_analyst),
+    db: Session = Depends(get_db),
+) -> IngestionStatusResponse:
+    try:
+        job = enqueue_job(db, job_id)
+    except ValueError as exc:
+        msg = str(exc)
+        code = status.HTTP_404_NOT_FOUND if "not found" in msg.lower() else status.HTTP_409_CONFLICT
+        raise HTTPException(status_code=code, detail=msg) from exc
+
+    write_audit_event(
+        db,
+        actor_user_id=user.id,
+        action="ingestion_job_queued",
+        resource_type="ingestion_job",
+        resource_id=str(job.id),
+        outcome="success",
+        details_json={"source_format": job.source_format},
+    )
+    return IngestionStatusResponse(
+        id=str(job.id),
+        status=job.status,
+        source_format=job.source_format,
+        dataset_ready=(job.status == "COMPLETED" and bool(job.parquet_uri) and bool(job.feature_profile)),
+        feature_profile=job.feature_profile,
+        attempt_count=job.attempt_count,
+        max_attempts=job.max_attempts,
+        last_error=job.last_error,
+        total_records=job.total_records,
+        parsed_records=job.parsed_records,
+        malformed_records=job.malformed_records,
+        error_summary=job.error_summary,
+        started_at=job.started_at,
+        completed_at=job.completed_at,
+    )
+
+
 @router.get("/uploads", response_model=list[IngestionJobResponse])
 def list_uploads(
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     job_status: str | None = Query(default=None, alias="status", max_length=32),
+    created_after: datetime | None = Query(default=None),
+    created_before: datetime | None = Query(default=None),
     _user: User = Depends(require_any_role),
     db: Session = Depends(get_db),
 ) -> list[IngestionJobResponse]:
     stmt = select(IngestionJob).order_by(desc(IngestionJob.created_at)).offset(offset).limit(limit)
     if job_status:
         stmt = stmt.where(IngestionJob.status == job_status.upper())
+    if created_after is not None:
+        stmt = stmt.where(IngestionJob.created_at >= created_after)
+    if created_before is not None:
+        stmt = stmt.where(IngestionJob.created_at <= created_before)
     rows = db.execute(stmt).scalars().all()
     return [_to_response(r) for r in rows]
 
@@ -235,6 +303,11 @@ def get_upload_status(
         id=str(job.id),
         status=job.status,
         source_format=job.source_format,
+        dataset_ready=(job.status == "COMPLETED" and bool(job.parquet_uri) and bool(job.feature_profile)),
+        feature_profile=job.feature_profile,
+        attempt_count=job.attempt_count,
+        max_attempts=job.max_attempts,
+        last_error=job.last_error,
         total_records=job.total_records,
         parsed_records=job.parsed_records,
         malformed_records=job.malformed_records,
