@@ -10,13 +10,126 @@ export const HealthResponseSchema = z.object({
 
 export type HealthResponse = z.infer<typeof HealthResponseSchema>;
 
-export async function fetchHealth(): Promise<HealthResponse> {
-  const response = await fetch("/api/v1/health", {
+export const JobStatusSchema = z.enum([
+  "QUARANTINED",
+  "QUEUED",
+  "VALIDATING",
+  "PROCESSING",
+  "COMPLETED",
+  "REJECTED",
+  "FAILED",
+]);
+
+export type JobStatus = z.infer<typeof JobStatusSchema>;
+
+export const IngestionJobSchema = z.object({
+  id: z.string(),
+  uploaded_by: z.string(),
+  original_filename_sanitized: z.string(),
+  source_format: z.string(),
+  extractor_tool: z.string().nullable(),
+  file_sha256: z.string(),
+  file_size_bytes: z.number(),
+  storage_uri: z.string(),
+  dataset_ready: z.boolean(),
+  parquet_sha256: z.string().nullable(),
+  feature_profile: z.string().nullable(),
+  status: JobStatusSchema,
+  attempt_count: z.number(),
+  max_attempts: z.number(),
+  last_error: z.string().nullable(),
+  total_records: z.number(),
+  parsed_records: z.number(),
+  malformed_records: z.number(),
+  error_summary: z.record(z.unknown()),
+  started_at: z.string().nullable(),
+  completed_at: z.string().nullable(),
+  created_at: z.string(),
+  duplicate: z.boolean().optional(),
+});
+
+export type IngestionJob = z.infer<typeof IngestionJobSchema>;
+
+export const FlowSummarySchema = z.object({
+  provenance: z.record(z.unknown()),
+  data: z.object({
+    total_flows: z.number(),
+    eligible_flows: z.number(),
+    ineligible_flows: z.number(),
+    total_fwd_bytes: z.number(),
+    total_fwd_pkts: z.number(),
+    total_bwd_bytes: z.number().nullable(),
+    total_bwd_pkts: z.number().nullable(),
+    missing_bwd_bytes_count: z.number().nullable(),
+  }),
+});
+
+export const ProtocolDistSchema = z.object({
+  provenance: z.record(z.unknown()),
+  data: z.array(
+    z.object({
+      protocol: z.string(),
+      flow_count: z.number(),
+      fwd_bytes: z.number(),
+    })
+  ),
+});
+
+export const TopEndpointsSchema = z.object({
+  provenance: z.record(z.unknown()),
+  data: z.array(
+    z.object({
+      endpoint_ip: z.string(),
+      flow_count: z.number(),
+      fwd_bytes: z.number(),
+    })
+  ),
+});
+
+export type FlowSummary = z.infer<typeof FlowSummarySchema>;
+export type ProtocolDist = z.infer<typeof ProtocolDistSchema>;
+export type TopEndpoints = z.infer<typeof TopEndpointsSchema>;
+
+async function fetchJson(url: string): Promise<unknown> {
+  const response = await fetch(url, {
     headers: { Accept: "application/json" },
+    credentials: "include",
   });
   if (!response.ok) {
-    throw new Error(`Health check failed (HTTP ${response.status})`);
+    throw new Error(`HTTP ${response.status}`);
   }
-  const data: unknown = await response.json();
-  return HealthResponseSchema.parse(data);
+  return response.json();
+}
+
+export async function fetchHealth(): Promise<HealthResponse> {
+  return HealthResponseSchema.parse(await fetchJson("/api/v1/health"));
+}
+
+export async function fetchIngestionJobs(limit = 50): Promise<IngestionJob[]> {
+  return z.array(IngestionJobSchema).parse(
+    await fetchJson(`/api/v1/ingestion/uploads?limit=${encodeURIComponent(String(limit))}`)
+  );
+}
+
+export async function fetchFlowSummary(jobId: string): Promise<FlowSummary> {
+  return FlowSummarySchema.parse(
+    await fetchJson(`/api/v1/analytics/${encodeURIComponent(jobId)}/summary`)
+  );
+}
+
+export async function fetchProtocolDistribution(jobId: string): Promise<ProtocolDist> {
+  return ProtocolDistSchema.parse(
+    await fetchJson(`/api/v1/analytics/${encodeURIComponent(jobId)}/protocols?limit=10`)
+  );
+}
+
+export async function fetchTopEndpoints(
+  jobId: string,
+  direction: "src" | "dst" = "src"
+): Promise<TopEndpoints> {
+  return TopEndpointsSchema.parse(
+    await fetchJson(
+      `/api/v1/analytics/${encodeURIComponent(jobId)}/endpoints?direction=${direction}&limit=10`
+    )
+  );
 }
