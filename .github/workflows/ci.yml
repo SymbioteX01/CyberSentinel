@@ -65,7 +65,7 @@ jobs:
           if [ -d "backend/tests" ]; then
             pip install -e ./packages/cybersentinel_core
             pip install -r backend/requirements.txt
-            pytest backend/tests -v
+            PYTHONPATH=backend pytest backend/tests -v
           else
             echo "backend not present yet."
           fi
