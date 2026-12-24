@@ -10,7 +10,7 @@ Design rules:
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from sqlalchemy import (
     BigInteger,
@@ -32,7 +32,7 @@ from app.core.db import Base, IPAddress, JSONBCompat
 
 
 def _utcnow() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def _uuid() -> uuid.UUID:
@@ -118,7 +118,7 @@ class IngestionJob(Base):
     original_filename_sanitized: Mapped[str] = mapped_column(String(128), nullable=False)
     source_format: Mapped[str] = mapped_column(String(32), nullable=False)
     extractor_tool: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    file_sha256: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    file_sha256: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
     file_size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
     storage_uri: Mapped[str] = mapped_column(String(512), nullable=False)
     parquet_uri: Mapped[str | None] = mapped_column(String(512), nullable=True)

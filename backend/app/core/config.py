@@ -41,6 +41,7 @@ class Settings(BaseSettings):
     cs_max_upload_bytes: int = 262_144_000
     cs_max_uncompressed_bytes: int = 524_288_000
     cs_max_line_bytes: int = 1_048_576
+    cs_max_records_per_batch: int = 50_000
     cs_sandbox_timeout_seconds: int = 120
 
     duckdb_memory_limit: str = "512MB"

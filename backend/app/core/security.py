@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import secrets
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import jwt
 from argon2 import PasswordHasher, Type
@@ -39,7 +39,7 @@ def verify_password(password_hash: str, password: str) -> bool:
 
 def create_access_token(*, user_id: uuid.UUID, username: str, role: str) -> tuple[str, int]:
     s = get_settings()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     expires_in = s.jwt_access_token_expire_minutes * 60
     payload = {
         "sub": str(user_id),

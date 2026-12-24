@@ -7,6 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 
 from app.api.auth import router as auth_router
+from app.api.ingestion import router as ingestion_router
 from app.core.config import get_settings
 from app.core.db import check_db_ready, get_db
 from app.core.errors import register_error_handlers
@@ -35,6 +36,7 @@ def create_app() -> FastAPI:
 
     register_error_handlers(app)
     app.include_router(auth_router)
+    app.include_router(ingestion_router)
 
     @app.get("/api/v1/health", tags=["system"])
     def health(db: Session = Depends(get_db)) -> dict:

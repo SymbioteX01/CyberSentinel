@@ -10,7 +10,7 @@ import hashlib
 import json
 import threading
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import desc, select, text
@@ -53,9 +53,9 @@ def _compute_entry_hash(
 
 def _normalize_iso(dt: datetime) -> str:
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
+        dt = dt.replace(tzinfo=UTC)
     else:
-        dt = dt.astimezone(timezone.utc)
+        dt = dt.astimezone(UTC)
     return dt.isoformat(timespec="microseconds")
 
 
@@ -80,7 +80,7 @@ def write_audit_event(
 
         last_entry = db.execute(select(AuditLog).order_by(desc(AuditLog.id)).limit(1)).scalar_one_or_none()
         prev_hash = last_entry.entry_hash if last_entry is not None else GENESIS_HASH
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         entry_hash = _compute_entry_hash(
             prev_hash=prev_hash,
             actor_user_id=actor_user_id,
