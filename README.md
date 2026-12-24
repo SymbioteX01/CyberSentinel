@@ -44,7 +44,14 @@ Offline-first, AI-assisted, explainable cybersecurity intelligence platform desi
 - **Ingestion APIs:** `POST /api/v1/ingestion/uploads`, `POST /api/v1/ingestion/uploads/{job_id}/queue`, `GET /api/v1/ingestion/uploads`, `GET /api/v1/ingestion/uploads/{job_id}`, `GET /api/v1/ingestion/uploads/{job_id}/status`.
 - **Analytics APIs (read-only DuckDB):** `GET /api/v1/analytics/{job_id}/{summary|protocols|endpoints|time-windows|candidates}`.
 - **Storage layout:** `data/{incoming,quarantine,validated,processed}` and `data/parquet/{staging,events}/<ingestion_id>/<profile>/`.
-- **Pending verification / deferred:** Live PostgreSQL 16 migrations (`0001`–`0003`) & native `SKIP LOCKED` concurrency tests (Docker Desktop kept stopped on 7.91 GB RAM); hardened Zeek/Suricata PCAP sandbox (Issue `#9`).
+- **Pending verification / deferred:** Live PostgreSQL 16 migrations (`0001`–`0004`) & native `SKIP LOCKED` concurrency tests, and live Docker `packet-sandbox` image build / `docker inspect` runtime isolation verification (Docker Desktop kept stopped on 7.91 GB RAM).
+
+## Issue #9 Packet Sandbox (Implemented — Live Container Verification Pending)
+
+- **Capture Validator:** `backend/app/services/pcap_validator.py` (bounded-memory PCAP/PCAPNG header, linktype, snaplen, block-length, and SHA-256 validation).
+- **Sandbox Protocol:** `backend/app/services/sandbox_protocol.py` (`EngineMode`: `ZEEK` / `SURICATA` / sequential `BOTH`, strict untrusted output validation, fail-closed `UnavailableSandboxClient`).
+- **Hardened Runtime:** `network/sandbox/{Dockerfile,supervisor.py,entrypoint.sh,README.md}`, `network/zeek/offline.zeek`, `network/suricata/{suricata-offline.yaml,rules/local-mvp.rules}`.
+- **Migration:** `backend/alembic/versions/0004_packet_sandbox_metadata.py` (nullable sandbox provenance columns on `ingestion_jobs`).
 
 ## Security Notice
 
