@@ -1,0 +1,55 @@
+# CyberSentinel Edge — Dataset Research & Acquisition Plan (v2.0)
+
+**Document Version:** v2.0 (Lean, Secure, Edge-First Architecture)  
+**Last Updated:** 2026-12-22
+
+---
+
+## 1. Storage, Versioning & Verified Hardware Constraints
+
+- **No DVC in MVP:** Raw datasets remain strictly outside Git (`ml/datasets/raw/` is `.gitignore`d). Provenance uses lightweight deterministic **SHA-256 `manifest.json`** files registered in PostgreSQL `datasets`.
+- **Verified Local Host (2026-12-22):** Windows 10 Pro, `7.91 GB` RAM, Intel i3-5005U (2C/4T), no NVIDIA GPU/CUDA, **`43.94 GB` free SSD**.
+- **Target Workstation (Unverified):** Windows 11, `16 GB` RAM, `512 GB` SSD, optional GPU.
+- **Chunking Rule:** Never load full raw CSVs naively into pandas. Stream in `100k`-row chunks into `float32`/`int32` **Apache Parquet** partitions (`data/parquet/`), keeping local dev cache `<= 2 GB`.
+
+---
+
+## 2. MVP Dataset Stack (Approved v2.0)
+
+| Priority | Dataset | Source / License | Extractor Tool | Local Footprint | Known Flaws & Required Mitigation |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **1 (Primary)** | **`TON_IoT` (Network CSV / Zeek)** | UNSW Canberra (2020), **CC BY 4.0** | Zeek + Argus (44 cols) | ~30 MB core CSV (`~211k` rows) | Rare classes (`MITM`, `ransomware`) tied to static lab ports; **no `iat_std`, `pkt_len_std`, or per-flag counts**. Restrict to `cnes_v1_minimal` / `cnes_v1_unidir`. |
+| **2 (Primary)** | **`UNSW-NB15` (Full 4 CSV Partitions)** | UNSW Canberra (2015), Academic/research use | Argus + Bro (Zeek) (49 cols) | ~700 MB CSV → <150 MB Parquet (`~2.54M` rows) | Official train/test split shifts distributions; `sttl`/`dttl` & `ct_*` leak VM/OS testbed identity; **no `iat_std`/`max` or per-flag counts**. Exclude TTL shortcuts; restrict to `cnes_v1_minimal`. |
+| **3 (Primary)** | **Cleaned `CICIDS2017`** | UNB CIC (2017) + **DistriNet label/flow fixes**, Academic/research use | CICFlowMeter (`~78–83` cols) | Multi-GB → chunked Parquet subset | Raw CSVs have >300k duplicates, `Inf`/`NaN`, broken TCP teardown, and closed-port mislabels (Engelen et al.). Use cleaned labels ONLY; supports `cnes_v1_rich_pcap` intra-dataset AND `cnes_v1_minimal` cross-dataset evaluation. |
+
+*Deferred post-MVP (audited, excluded from initial training scope):* `CSE-CIC-IDS2018` (16M–40M rows, too large for current host), `BoT-IoT` (69 GB raw / extreme imbalance), `CTU-13` (2011-era traffic, severe IP overfitting).
+
+---
+
+## 3. Verified Feature Compatibility Matrix (`cnes_v1_*`)
+
+Before finalizing `cybersentinel_core` code, **every feature must be verified against the actual downloaded CSV/Zeek headers.** Expected compatibility:
+
+| Feature / Group | `TON_IoT` | `UNSW-NB15` | `CICIDS2017` | Zeek `conn.log` | Assigned Profile |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| `duration_ms`, `fwd_pkts`, `bwd_pkts`, `fwd_bytes`, `bwd_bytes` | Yes | Yes | Yes | Yes | `cnes_v1_minimal` |
+| `pkt_rate`, `byte_rate`, `fwd_mean_pkt_len`, `bwd_mean_pkt_len` | Derived | Derived | Derived/Yes | Derived | `cnes_v1_minimal` |
+| `fwd_bwd_pkt_ratio`, `fwd_bwd_byte_ratio`, `protocol`, `conn_state_group`, `is_unidirectional` | Yes | Yes | Derived/Yes | Yes | `cnes_v1_minimal` |
+| Forward-only subset (`bwd_*` omitted, `is_unidirectional=1`) | Yes | Yes | Yes | Yes | `cnes_v1_unidir` |
+| `iat_mean_ms`, `iat_std_ms`, `iat_max_ms` | **No** | Mean only (**No std/max**) | Yes | **No** | `cnes_v1_rich_pcap` |
+| `fwd_pkt_len_std`, `bwd_pkt_len_std` | **No** | **No** | Yes | **No** | `cnes_v1_rich_pcap` |
+| `syn`/`ack`/`rst`/`fin`/`psh_flag_ratio` | **No** (`conn_state`) | **No** (`state`) | Yes | **No** (`history`) | `cnes_v1_rich_pcap` |
+
+### Strict Zero-Fill Prohibition & Extractor Drift Rule
+- **Never silently zero-fill unavailable features.** If a dataset lacks `iat_std_ms` or TCP flag ratios, it is **ineligible** for `cnes_v1_rich_pcap` evaluation without explicit schema gating and missingness reporting.
+- **Extractor Tool Drift:** CICFlowMeter, Argus, and Zeek use different TCP teardown and idle timeouts. Cross-dataset benchmarks must always disclose source `extractor_tool` pairs (e.g., `CICFlowMeter → Zeek`) and must **not** make unsupported real-world generalization claims.
+
+---
+
+## 4. Mandatory Preprocessing Hygiene
+
+1. **Strip Leakage Identifiers:** Exclude `src_ip`, `dst_ip`, `Flow ID`, raw timestamps, ephemeral `src_port`, and testbed OS TTL/static-port shortcuts (`sttl`/`dttl`, `dst_port` raw IDs) from baseline cross-dataset ML features.
+2. **Duplicate Audit:** Count and remove exact duplicates inside training splits; log counts in `manifest.json`.
+3. **Epsilon-Safe Rates:** Resolve `duration == 0` / `Inf` / `NaN` consistently across all adapters with explicit zero-duration handling.
+4. **Unified Taxonomy Mapping:** Retain original label alongside normalized taxonomy (`BENIGN`, `RECONNAISSANCE`, `DOS_DDOS`, `BRUTE_FORCE`, `EXPLOIT_WEB`, `BOTNET_C2`, `EXFILTRATION`, `BACKDOOR_MALWARE`, `OTHER_ATTACK`).
+5. **Output:** Atomic Parquet + `manifest.json` (`row_count`, `class_counts`, `extractor_tool`, `feature_profile`, `missing_fields`, `sha256`).

@@ -1,0 +1,100 @@
+# CyberSentinel Edge — Database & Storage Design (v2.0)
+
+**Document Version:** v2.0 (Lean, Secure, Edge-First Architecture)  
+**Target Engine:** PostgreSQL 16 (Standard Indexed Tables — **NO Partitioning in MVP**) + Apache Parquet / DuckDB  
+**Last Updated:** 2026-12-22
+
+---
+
+## 1. Storage Architecture & v2.0 Corrections
+
+- **PostgreSQL Partitioning Removed:** v1.0 had a PostgreSQL FK defect (`detections.event_id` referencing a range-partitioned `normalized_events(id)` without including the partition key). v2.0 uses standard UUID primary keys and clean foreign-key integrity across **21 normalized tables**.
+- **No Dual-Write Split-Brain:** Bulk flow telemetry lives **exclusively in atomic Apache Parquet partitions** queried read-only by DuckDB. PostgreSQL stores only `flagged_events` (alerted, episode-referenced, or explicitly sampled records), eliminating `JSONB` bloat and dual-write inconsistencies.
+- **Retention Pruning:** Configurable retention cleanup job (`DELETE` in bounded batches) removes expired `flagged_events`, `entity_window_states`, and `escalation_scores` while preserving `incidents` and `audit_logs`.
+
+### Local Filesystem Store Layout
+- `data/quarantine/<uuid4>.bin` — Uploaded files stored by UUID (`chmod 0400`, never executable).
+- `data/spool/in/` (mounted `:ro` into `packet-sandbox`) & `data/spool/out/` (mounted `:rw` into `packet-sandbox`).
+- `data/parquet/events/<ingestion_id>/part-*.parquet` — Atomic `cnes_v1_*` feature partitions + `_manifest.json`.
+- `ml/models/<model_id>/<version>/` — SHA-256-verified XGBoost JSON / joblib artifacts + `model_card.json`.
+- `data/intel/` — Compact offline MITRE ATT&CK STIX/JSON + Suricata rule metadata bundle (`< 50 MB`).
+
+---
+
+## 2. Entity-Relationship Overview
+
+```text
+users ──< refresh_tokens
+  │
+  ├──< audit_logs (advisory-locked hash chain; low-volume security events only)
+  │
+  ├──< ingestion_jobs ──< flagged_events ──< detections ──< xai_explanations (1:1)
+  │                                              │
+  │                                              ├──< episode_detections >── episodes ──< alerts
+  │                                              │                                         │
+  │                                              └──< threat_intel_matches >── threat_intel_entries
+  │
+  ├──< datasets ──< ml_models ──< model_evaluations
+  │                     └──< escalation_scores (linked to supporting episode IDs)
+  │
+  └──< incidents ──< incident_alerts >── alerts
+           ├──< incident_notes
+           └──< response_recommendations (human-approval gate)
+```
+
+---
+
+## 3. Core PostgreSQL 16 Schema (21 Tables)
+
+### 3.1 Identity, Auth & Security Audit (3 Tables)
+
+| Table | Key Columns & Constraints | Purpose |
+| :--- | :--- | :--- |
+| `users` | `id (UUID PK)`, `username (UNIQUE)`, `email (UNIQUE)`, `password_hash`, `role (admin\|analyst\|auditor)`, `is_active`, `failed_login_count`, `locked_until`, `created_at` | Least-privilege RBAC; bcrypt/Argon2id hash; lockout protection. |
+| `refresh_tokens` | `id (UUID PK)`, `user_id (FK users.id ON DELETE CASCADE)`, `token_hash (UNIQUE)`, `expires_at`, `revoked_at`, `client_ip`, `user_agent` | Rotated hashed refresh sessions with revocation support. |
+| `audit_logs` | `id (BIGSERIAL PK)`, `actor_user_id (FK users.id NULL)`, `action`, `resource_type`, `resource_id`, `outcome (success\|denied\|error)`, `details_json (JSONB)`, `prev_hash`, `entry_hash`, `created_at` | **Low-volume security/admin/approval events only.** Writes acquire `pg_advisory_xact_lock` inside transaction to prevent hash-chain forks. App DB role (`cs_app`) lacks `UPDATE`/`DELETE` privileges. |
+
+### 3.2 Ingestion, Datasets & Operational Events (4 Tables)
+
+| Table | Key Columns & Constraints | Purpose |
+| :--- | :--- | :--- |
+| `ingestion_jobs` | `id (UUID PK)`, `uploaded_by (FK users.id)`, `original_filename_sanitized`, `source_format (pcap\|zeek_json\|suricata_eve\|csv\|api_json)`, `extractor_tool`, `file_sha256 (INDEX)`, `file_size_bytes`, `storage_uri`, `parquet_uri`, `status`, `total_records`, `parsed_records`, `malformed_records`, `error_summary (JSONB)`, `started_at`, `completed_at`, `created_at` | SHA-256 deduplication, job state machine (`SKIP LOCKED` worker claim), provenance anchor. |
+| `datasets` | `id (UUID PK)`, `name (UNIQUE)`, `source_name`, `license_type`, `extractor_tool`, `manifest_sha256`, `row_count`, `feature_profile`, `split_policy`, `embargo_minutes`, `limitations_md`, `created_at` | Registry for `TON_IoT`, `UNSW-NB15`, cleaned `CICIDS2017` manifests (no DVC required). |
+| `flagged_events` | `id (UUID PK)`, `ingestion_id (FK ingestion_jobs.id ON DELETE CASCADE)`, `source_record_ref`, `ts_start_utc (INDEX)`, `ts_end_utc`, `src_ip (INET INDEX)`, `dst_ip (INET INDEX)`, `src_port`, `dst_port`, `protocol`, `direction`, `is_unidirectional (BOOL)`, `feature_profile (cnes_v1_minimal\|cnes_v1_unidir\|cnes_v1_rich_pcap)`, `missing_features (JSONB)`, `feature_summary (JSONB)`, `protocol_meta (JSONB)`, `retention_expires_at (INDEX)` | Stores **only** alerted, episode-referenced, or sampled flows for fast FK-backed investigation. Bulk flows remain in Parquet. |
+| `entity_window_states` | `id (UUID PK)`, `ingestion_id (FK ingestion_jobs.id ON DELETE CASCADE)`, `entity_ip (INET INDEX)`, `window_start_utc (INDEX)`, `window_seconds (60\|300\|900\|3600)`, `flow_count`, `unique_dst_ips`, `unique_dst_ports`, `bytes_out`, `anomaly_count`, `state_vector (JSONB)` | Strictly causal (`[t - W, t]`) sliding-window summaries feeding Markov/hazard escalation scoring. |
+
+### 3.3 AI Models, Evaluations, Detections, XAI, Episodes & Escalation (7 Tables)
+
+| Table | Key Columns & Constraints | Purpose |
+| :--- | :--- | :--- |
+| `ml_models` | `id (UUID PK)`, `name`, `task_type (classifier\|anomaly\|escalation)`, `algorithm`, `version`, `feature_profile (cnes_v1_minimal\|cnes_v1_unidir\|cnes_v1_rich_pcap)`, `artifact_uri`, `artifact_sha256`, `calibration_method`, `ood_threshold`, `is_active (BOOL)`, `training_dataset_id (FK datasets.id)`, `known_limitations`, `UNIQUE(name, version)`, `created_at` | Local model registry synced from SHA-256-verified JSON manifests. |
+| `model_evaluations` | `id (UUID PK)`, `model_id (FK ml_models.id ON DELETE CASCADE)`, `eval_dataset_id (FK datasets.id)`, `split_type (temporal\|capture\|cross_dataset)`, `embargo_minutes`, `precision`, `recall`, `macro_f1`, `fpr`, `roc_auc`, `pr_auc`, `ece`, `brier_score`, `confusion_matrix (JSONB)`, `latency_p95_ms`, `throughput_eps`, `run_manifest_uri`, `evaluated_at` | Ground-truth benchmark table powering Screen 5 (`Models, Threat Intel & Audit`). |
+| `detections` | `id (UUID PK)`, `event_id (FK flagged_events.id ON DELETE CASCADE)`, `model_id (FK ml_models.id NULL)`, `rule_id (TEXT NULL)`, `evidence_tier (CONFIRMED_RULE_MATCH\|ML_SUSPICIOUS_CLASSIFICATION\|ANOMALY_REQUIRES_INVESTIGATION\|OUT_OF_DISTRIBUTION)`, `predicted_label`, `raw_score`, `calibrated_confidence`, `is_ood (BOOL)`, `ood_score`, `created_at (INDEX)` | Every detection carries an explicit epistemic `evidence_tier`. |
+| `xai_explanations` | `id (UUID PK)`, `detection_id (FK detections.id ON DELETE CASCADE UNIQUE)`, `explainer_type (shap_tree\|shap_linear\|rule_trace)`, `base_value`, `top_features (JSONB)`, `missing_evidence (JSONB)`, `calibration_notes`, `computed_at` | Deterministic asynchronous SHAP attributions + absent-evidence disclosure. |
+| `episodes` | `id (UUID PK)`, `entity_ip (INET INDEX)`, `window_start_utc (INDEX)`, `window_end_utc`, `attack_family`, `evidence_tier`, `max_confidence`, `flow_count`, `is_allowlisted (BOOL)`, `suppressed_reason (TEXT NULL)`, `created_at` | **Host-window episode correlation entity** suppressing per-flow alert storms. |
+| `episode_detections` | `episode_id (FK episodes.id ON DELETE CASCADE)`, `detection_id (FK detections.id ON DELETE CASCADE)`, `PRIMARY KEY (episode_id, detection_id)` | M:N link from correlated episode back to raw detection provenance. |
+| `escalation_scores` | `id (UUID PK)`, `entity_ip (INET INDEX)`, `model_id (FK ml_models.id)`, `evidence_tier (CHECK = 'PROBABILISTIC_FORECAST')`, `generated_at_utc (INDEX)`, `horizon_minutes (15\|30\|60)`, `current_stage`, `next_stage_candidate`, `probability`, `uncertainty_lower`, `uncertainty_upper`, `supporting_episode_ids (JSONB)`, `known_limitations` | Short-horizon behavioral escalation scores (Markov/logistic hazard baseline). |
+
+### 3.4 Offline Threat Intelligence (2 Tables)
+
+| Table | Key Columns & Constraints | Purpose |
+| :--- | :--- | :--- |
+| `threat_intel_entries` | `id (UUID PK)`, `source_type (mitre_attack\|suricata_rule\|local_ioc)`, `external_id (UNIQUE with source_type)`, `title`, `description`, `severity`, `metadata (JSONB)`, `source_attribution`, `bundle_timestamp`, `imported_at` | Compact offline MITRE ATT&CK STIX & Suricata rule metadata (`< 50 MB`). |
+| `threat_intel_matches` | `id (UUID PK)`, `detection_id (FK detections.id ON DELETE CASCADE)`, `intel_entry_id (FK threat_intel_entries.id)`, `match_basis`, `corroboration_status (corroborated\|context_only)`, `matched_at` | Prevents single-IOC auto-condemnation. |
+
+### 3.5 Alerts, Incidents & Human-Approval Gate (5 Tables)
+
+| Table | Key Columns & Constraints | Purpose |
+| :--- | :--- | :--- |
+| `alerts` | `id (UUID PK)`, `episode_id (FK episodes.id ON DELETE CASCADE)`, `title`, `severity (critical\|high\|medium\|low\|info)`, `evidence_tier`, `confidence`, `status (new\|triaging\|escalated\|dismissed_fp\|resolved)`, `assigned_to (FK users.id NULL)`, `budget_bucket_hour (TIMESTAMPTZ INDEX)`, `created_at`, `updated_at` | Triage queue item linked to **episode** (never raw single flow storm). |
+| `incidents` | `id (UUID PK)`, `case_number (UNIQUE)`, `title`, `summary`, `severity`, `confidence`, `status (open\|investigating\|contained\|closed)`, `lead_analyst_id (FK users.id)`, `created_at`, `closed_at` | Multi-alert investigation container. |
+| `incident_alerts` | `incident_id (FK incidents.id ON DELETE CASCADE)`, `alert_id (FK alerts.id ON DELETE CASCADE)`, `linked_at`, `PRIMARY KEY (incident_id, alert_id)` | M:N mapping. |
+| `incident_notes` | `id (UUID PK)`, `incident_id (FK incidents.id ON DELETE CASCADE)`, `author_id (FK users.id)`, `note_markdown`, `created_at` | Append-only analyst notes (sanitized on render/export). |
+| `response_recommendations` | `id (UUID PK)`, `incident_id (FK incidents.id ON DELETE CASCADE)`, `action_type (firewall_rule_draft\|host_isolation_advisory\|suricata_rule_draft\|ioc_watchlist)`, `target_ref`, `rationale`, `status (proposed\|approved\|rejected\|exported)`, `approved_by (FK users.id NULL)`, `approved_at`, `approval_comment` | Mandatory human-approval gate; zero autonomous execution. |
+
+---
+
+## 4. Database Roles & Indexing Discipline
+
+- **Least-Privilege Roles:** `cs_migrator` (Alembic DDL only) vs `cs_app` (DML only; **no `UPDATE`/`DELETE`** on `audit_logs` and `incident_notes`; no `DROP`/`ALTER`).
+- **Key Indexes:** B-tree on `ingestion_jobs(file_sha256)`, `flagged_events(ts_start_utc)`, `alerts(status, severity, budget_bucket_hour)`, `episodes(entity_ip, window_start_utc)`; PostgreSQL `INET` indexing on IP columns; selective GIN only on `threat_intel_entries(metadata)`.
