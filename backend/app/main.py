@@ -1,0 +1,53 @@
+"""FastAPI application factory for CyberSentinel Edge v2.0."""
+
+from __future__ import annotations
+
+from fastapi import Depends, FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy.orm import Session
+
+from app.api.auth import router as auth_router
+from app.core.config import get_settings
+from app.core.db import check_db_ready, get_db
+from app.core.errors import register_error_handlers
+from app.core.middleware import SecurityHeadersMiddleware
+
+
+def create_app() -> FastAPI:
+    settings = get_settings()
+
+    app = FastAPI(
+        title="CyberSentinel Edge API",
+        version="2.0.0-alpha",
+        docs_url="/api/docs" if settings.cs_env != "production" else None,
+        redoc_url=None,
+        openapi_url="/api/openapi.json" if settings.cs_env != "production" else None,
+    )
+
+    app.add_middleware(SecurityHeadersMiddleware)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origins_list,
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type"],
+    )
+
+    register_error_handlers(app)
+    app.include_router(auth_router)
+
+    @app.get("/api/v1/health", tags=["system"])
+    def health(db: Session = Depends(get_db)) -> dict:
+        db_ok = check_db_ready(db)
+        return {
+            "status": "ok" if db_ok else "degraded",
+            "version": "2.0.0-alpha",
+            "profile": settings.cs_profile,
+            "database_ready": db_ok,
+            "offline_mode": True,
+        }
+
+    return app
+
+
+app = create_app()

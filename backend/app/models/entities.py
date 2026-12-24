@@ -1,0 +1,507 @@
+"""SQLAlchemy 2.0 ORM models for all 21 CyberSentinel Edge v2.0 tables.
+
+Design rules:
+- NO PostgreSQL table partitioning (clean UUID PKs and FK integrity).
+- Bulk raw flow telemetry resides in Apache Parquet (queried by DuckDB),
+  NOT duplicated in PostgreSQL.
+- `audit_logs` stores low-volume security/admin/approval events only.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timezone
+
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    Uuid,
+)
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.core.db import Base, IPAddress, JSONBCompat
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _uuid() -> uuid.UUID:
+    return uuid.uuid4()
+
+
+# ---------------------------------------------------------------------------
+# 3.1 Identity, Auth & Security Audit (3 Tables)
+# ---------------------------------------------------------------------------
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
+    username: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    email: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    role: Mapped[str] = mapped_column(String(16), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    failed_login_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+    __table_args__ = (
+        CheckConstraint("role IN ('admin', 'analyst', 'auditor')", name="ck_users_role"),
+    )
+
+
+class RefreshToken(Base):
+    __tablename__ = "refresh_tokens"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    token_hash: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    client_ip: Mapped[str | None] = mapped_column(IPAddress(), nullable=True)
+    user_agent: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_logs"
+
+    # Integer PK compatible with SQLite autoincrement and PostgreSQL BIGSERIAL
+    id: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True
+    )
+    actor_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    action: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    resource_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    resource_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    outcome: Mapped[str] = mapped_column(String(16), nullable=False)
+    details_json: Mapped[dict] = mapped_column(JSONBCompat(), nullable=False, default=dict)
+    prev_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    entry_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, index=True
+    )
+
+    __table_args__ = (
+        CheckConstraint("outcome IN ('success', 'denied', 'error')", name="ck_audit_logs_outcome"),
+    )
+
+
+# ---------------------------------------------------------------------------
+# 3.2 Ingestion, Datasets & Operational Events (4 Tables)
+# ---------------------------------------------------------------------------
+
+
+class IngestionJob(Base):
+    __tablename__ = "ingestion_jobs"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
+    uploaded_by: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    original_filename_sanitized: Mapped[str] = mapped_column(String(128), nullable=False)
+    source_format: Mapped[str] = mapped_column(String(32), nullable=False)
+    extractor_tool: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    file_sha256: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    file_size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    storage_uri: Mapped[str] = mapped_column(String(512), nullable=False)
+    parquet_uri: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="QUEUED", index=True)
+    total_records: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    parsed_records: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    malformed_records: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    error_summary: Mapped[dict] = mapped_column(JSONBCompat(), nullable=False, default=dict)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+
+class Dataset(Base):
+    __tablename__ = "datasets"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
+    name: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
+    source_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    license_type: Mapped[str] = mapped_column(String(128), nullable=False)
+    extractor_tool: Mapped[str] = mapped_column(String(64), nullable=False)
+    manifest_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    row_count: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    feature_profile: Mapped[str] = mapped_column(String(32), nullable=False)
+    split_policy: Mapped[str] = mapped_column(String(128), nullable=False)
+    embargo_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    limitations_md: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+
+class FlaggedEvent(Base):
+    __tablename__ = "flagged_events"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
+    ingestion_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("ingestion_jobs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    source_record_ref: Mapped[str] = mapped_column(String(256), nullable=False)
+    ts_start_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    ts_end_utc: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    src_ip: Mapped[str] = mapped_column(IPAddress(), nullable=False, index=True)
+    dst_ip: Mapped[str] = mapped_column(IPAddress(), nullable=False, index=True)
+    src_port: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    dst_port: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    protocol: Mapped[str] = mapped_column(String(16), nullable=False)
+    direction: Mapped[str] = mapped_column(String(24), nullable=False, default="unknown")
+    is_unidirectional: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    feature_profile: Mapped[str] = mapped_column(String(32), nullable=False)
+    missing_features: Mapped[list] = mapped_column(JSONBCompat(), nullable=False, default=list)
+    feature_summary: Mapped[dict] = mapped_column(JSONBCompat(), nullable=False, default=dict)
+    protocol_meta: Mapped[dict] = mapped_column(JSONBCompat(), nullable=False, default=dict)
+    retention_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, index=True
+    )
+
+
+class EntityWindowState(Base):
+    __tablename__ = "entity_window_states"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
+    ingestion_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("ingestion_jobs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    entity_ip: Mapped[str] = mapped_column(IPAddress(), nullable=False, index=True)
+    window_start_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    window_seconds: Mapped[int] = mapped_column(Integer, nullable=False)
+    flow_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    unique_dst_ips: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    unique_dst_ports: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    bytes_out: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    anomaly_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    state_vector: Mapped[dict] = mapped_column(JSONBCompat(), nullable=False, default=dict)
+
+    __table_args__ = (
+        CheckConstraint(
+            "window_seconds IN (60, 300, 900, 3600)", name="ck_entity_window_seconds"
+        ),
+    )
+
+
+# ---------------------------------------------------------------------------
+# 3.3 AI Models, Evaluations, Detections, XAI, Episodes & Escalation (7 Tables)
+# ---------------------------------------------------------------------------
+
+
+class MLModel(Base):
+    __tablename__ = "ml_models"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    task_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    algorithm: Mapped[str] = mapped_column(String(64), nullable=False)
+    version: Mapped[str] = mapped_column(String(32), nullable=False)
+    feature_profile: Mapped[str] = mapped_column(String(32), nullable=False)
+    artifact_uri: Mapped[str] = mapped_column(String(512), nullable=False)
+    artifact_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    calibration_method: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    ood_threshold: Mapped[float | None] = mapped_column(Float, nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    training_dataset_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("datasets.id", ondelete="RESTRICT"), nullable=False
+    )
+    known_limitations: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("name", "version", name="uq_ml_models_name_version"),
+        CheckConstraint(
+            "task_type IN ('classifier', 'anomaly', 'escalation')", name="ck_ml_models_task_type"
+        ),
+    )
+
+
+class ModelEvaluation(Base):
+    __tablename__ = "model_evaluations"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
+    model_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("ml_models.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    eval_dataset_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("datasets.id", ondelete="RESTRICT"), nullable=False
+    )
+    split_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    embargo_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    precision: Mapped[float | None] = mapped_column(Float, nullable=True)
+    recall: Mapped[float | None] = mapped_column(Float, nullable=True)
+    macro_f1: Mapped[float | None] = mapped_column(Float, nullable=True)
+    fpr: Mapped[float | None] = mapped_column(Float, nullable=True)
+    roc_auc: Mapped[float | None] = mapped_column(Float, nullable=True)
+    pr_auc: Mapped[float | None] = mapped_column(Float, nullable=True)
+    ece: Mapped[float | None] = mapped_column(Float, nullable=True)
+    brier_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    confusion_matrix: Mapped[dict] = mapped_column(JSONBCompat(), nullable=False, default=dict)
+    latency_p95_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
+    throughput_eps: Mapped[float | None] = mapped_column(Float, nullable=True)
+    run_manifest_uri: Mapped[str] = mapped_column(String(512), nullable=False)
+    evaluated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+
+class Detection(Base):
+    __tablename__ = "detections"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
+    event_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("flagged_events.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    model_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("ml_models.id", ondelete="SET NULL"), nullable=True
+    )
+    rule_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    evidence_tier: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    predicted_label: Mapped[str] = mapped_column(String(64), nullable=False)
+    raw_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    calibrated_confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    is_ood: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    ood_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, index=True
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "evidence_tier IN ('CONFIRMED_RULE_MATCH', 'ML_SUSPICIOUS_CLASSIFICATION', "
+            "'ANOMALY_REQUIRES_INVESTIGATION', 'OUT_OF_DISTRIBUTION')",
+            name="ck_detections_evidence_tier",
+        ),
+    )
+
+
+class XAIExplanation(Base):
+    __tablename__ = "xai_explanations"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
+    detection_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("detections.id", ondelete="CASCADE"), unique=True, nullable=False
+    )
+    explainer_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    base_value: Mapped[float | None] = mapped_column(Float, nullable=True)
+    top_features: Mapped[list] = mapped_column(JSONBCompat(), nullable=False, default=list)
+    missing_evidence: Mapped[list] = mapped_column(JSONBCompat(), nullable=False, default=list)
+    calibration_notes: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    computed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+
+class Episode(Base):
+    __tablename__ = "episodes"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
+    entity_ip: Mapped[str] = mapped_column(IPAddress(), nullable=False, index=True)
+    window_start_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    window_end_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    attack_family: Mapped[str] = mapped_column(String(64), nullable=False)
+    evidence_tier: Mapped[str] = mapped_column(String(40), nullable=False)
+    max_confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    flow_count: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    is_allowlisted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    suppressed_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+
+class EpisodeDetection(Base):
+    __tablename__ = "episode_detections"
+
+    episode_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("episodes.id", ondelete="CASCADE"), primary_key=True
+    )
+    detection_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("detections.id", ondelete="CASCADE"), primary_key=True
+    )
+
+
+class EscalationScore(Base):
+    __tablename__ = "escalation_scores"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
+    entity_ip: Mapped[str] = mapped_column(IPAddress(), nullable=False, index=True)
+    model_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("ml_models.id", ondelete="RESTRICT"), nullable=False
+    )
+    evidence_tier: Mapped[str] = mapped_column(
+        String(40), nullable=False, default="PROBABILISTIC_FORECAST"
+    )
+    generated_at_utc: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, index=True
+    )
+    horizon_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
+    current_stage: Mapped[str] = mapped_column(String(64), nullable=False)
+    next_stage_candidate: Mapped[str] = mapped_column(String(64), nullable=False)
+    probability: Mapped[float] = mapped_column(Float, nullable=False)
+    uncertainty_lower: Mapped[float] = mapped_column(Float, nullable=False)
+    uncertainty_upper: Mapped[float] = mapped_column(Float, nullable=False)
+    supporting_episode_ids: Mapped[list] = mapped_column(JSONBCompat(), nullable=False, default=list)
+    known_limitations: Mapped[str] = mapped_column(Text, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint(
+            "evidence_tier = 'PROBABILISTIC_FORECAST'", name="ck_escalation_evidence_tier"
+        ),
+        CheckConstraint("horizon_minutes IN (15, 30, 60)", name="ck_escalation_horizon"),
+    )
+
+
+# ---------------------------------------------------------------------------
+# 3.4 Offline Threat Intelligence (2 Tables)
+# ---------------------------------------------------------------------------
+
+
+class ThreatIntelEntry(Base):
+    __tablename__ = "threat_intel_entries"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
+    source_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    external_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    title: Mapped[str] = mapped_column(String(256), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    severity: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    metadata_json: Mapped[dict] = mapped_column("metadata", JSONBCompat(), nullable=False, default=dict)
+    source_attribution: Mapped[str] = mapped_column(String(256), nullable=False)
+    bundle_timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    imported_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("source_type", "external_id", name="uq_ti_source_external_id"),
+    )
+
+
+class ThreatIntelMatch(Base):
+    __tablename__ = "threat_intel_matches"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
+    detection_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("detections.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    intel_entry_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("threat_intel_entries.id", ondelete="RESTRICT"), nullable=False
+    )
+    match_basis: Mapped[str] = mapped_column(String(256), nullable=False)
+    corroboration_status: Mapped[str] = mapped_column(String(24), nullable=False)
+    matched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+    __table_args__ = (
+        CheckConstraint(
+            "corroboration_status IN ('corroborated', 'context_only')",
+            name="ck_ti_match_corroboration",
+        ),
+    )
+
+
+# ---------------------------------------------------------------------------
+# 3.5 Alerts, Incidents & Human-Approval Gate (5 Tables)
+# ---------------------------------------------------------------------------
+
+
+class Alert(Base):
+    __tablename__ = "alerts"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
+    episode_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("episodes.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    title: Mapped[str] = mapped_column(String(256), nullable=False)
+    severity: Mapped[str] = mapped_column(String(16), nullable=False)
+    evidence_tier: Mapped[str] = mapped_column(String(40), nullable=False)
+    confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="new")
+    assigned_to: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    budget_bucket_hour: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
+    )
+
+    __table_args__ = (
+        Index("ix_alerts_status_severity_bucket", "status", "severity", "budget_bucket_hour"),
+    )
+
+
+class Incident(Base):
+    __tablename__ = "incidents"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
+    case_number: Mapped[str] = mapped_column(String(32), unique=True, nullable=False)
+    title: Mapped[str] = mapped_column(String(256), nullable=False)
+    summary: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    severity: Mapped[str] = mapped_column(String(16), nullable=False)
+    confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="open")
+    lead_analyst_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class IncidentAlert(Base):
+    __tablename__ = "incident_alerts"
+
+    incident_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("incidents.id", ondelete="CASCADE"), primary_key=True
+    )
+    alert_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("alerts.id", ondelete="CASCADE"), primary_key=True
+    )
+    linked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+
+class IncidentNote(Base):
+    __tablename__ = "incident_notes"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
+    incident_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("incidents.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    author_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    note_markdown: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+
+class ResponseRecommendation(Base):
+    __tablename__ = "response_recommendations"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
+    incident_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("incidents.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    action_type: Mapped[str] = mapped_column(String(48), nullable=False)
+    target_ref: Mapped[str] = mapped_column(String(256), nullable=False)
+    rationale: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="proposed")
+    approved_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    approval_comment: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('proposed', 'approved', 'rejected', 'exported')",
+            name="ck_response_rec_status",
+        ),
+    )
