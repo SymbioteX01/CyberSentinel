@@ -1,0 +1,7 @@
+# Place at C:\Users\<user>\.wslconfig on 8 GB RAM hosts (default lean profile)
+# Apply with: wsl --shutdown
+[wsl2]
+memory=3GB
+processors=2
+swap=2GB
+localhostForwarding=true

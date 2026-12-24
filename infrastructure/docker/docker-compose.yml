@@ -1,0 +1,164 @@
+# CyberSentinel Edge v2.0 — Resource-Bounded Docker Compose
+# Default profile: lean (8 GB RAM, 2C/4T CPU-only host)
+# Standard profile: set CS_PROFILE=standard and override limits via .env (16 GB host)
+#
+# Security invariants:
+# - ZERO /var/run/docker.sock mounts anywhere.
+# - packet-sandbox is a static sibling service (--profile sandbox) with:
+#     network_mode: none, read_only: true, cap_drop: [ALL],
+#     no-new-privileges:true, non-root 10001:10001, separated :ro in / :rw out.
+# - No GPU/CUDA assumptions (CPU-only).
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: cs-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-cybersentinel}
+      POSTGRES_USER: ${POSTGRES_ADMIN_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:?Set POSTGRES_ADMIN_PASSWORD in .env}
+      POSTGRES_MIGRATOR_USER: ${POSTGRES_MIGRATOR_USER:-cs_migrator}
+      POSTGRES_MIGRATOR_PASSWORD: ${POSTGRES_MIGRATOR_PASSWORD:?Set POSTGRES_MIGRATOR_PASSWORD in .env}
+      POSTGRES_APP_USER: ${POSTGRES_APP_USER:-cs_app}
+      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:?Set POSTGRES_APP_PASSWORD in .env}
+    command:
+      - "postgres"
+      - "-c"
+      - "shared_buffers=64MB"
+      - "-c"
+      - "max_connections=30"
+      - "-c"
+      - "work_mem=4MB"
+    volumes:
+      - cs_pgdata:/var/lib/postgresql/data
+      - ./postgres-init:/docker-entrypoint-initdb.d:ro
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    networks:
+      - cs_internal
+    mem_limit: ${POSTGRES_MEM_LIMIT:-256m}
+    cpus: ${POSTGRES_CPUS:-1.0}
+    pids_limit: 128
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_ADMIN_USER:-postgres} -d ${POSTGRES_DB:-cybersentinel}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend-api:
+    profiles: ["app"]
+    build:
+      context: ../..
+      dockerfile: backend/Dockerfile
+    container_name: cs-backend-api
+    restart: unless-stopped
+    read_only: true
+    user: "10001:10001"
+    env_file:
+      - ../../.env
+    environment:
+      CS_DATA_DIR: /data
+      DUCKDB_MEMORY_LIMIT: ${DUCKDB_MEMORY_LIMIT:-512MB}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - cs_quarantine:/data/quarantine:rw
+      - cs_parquet:/data/parquet:ro
+      - cs_intel:/data/intel:ro
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid,nodev
+    ports:
+      - "127.0.0.1:8000:8000"
+    networks:
+      - cs_internal
+    mem_limit: ${API_MEM_LIMIT:-384m}
+    cpus: ${API_CPUS:-1.0}
+    pids_limit: 128
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  worker:
+    profiles: ["app"]
+    build:
+      context: ../..
+      dockerfile: backend/Dockerfile
+    container_name: cs-worker
+    command: ["python", "-m", "app.worker"]
+    restart: unless-stopped
+    read_only: true
+    user: "10001:10001"
+    env_file:
+      - ../../.env
+    environment:
+      CS_DATA_DIR: /data
+      DUCKDB_MEMORY_LIMIT: ${DUCKDB_MEMORY_LIMIT:-512MB}
+      ML_N_JOBS: ${ML_N_JOBS:-2}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - cs_quarantine:/data/quarantine:ro
+      - cs_spool_in:/spool/in:rw
+      - cs_spool_out:/spool/out:ro
+      - cs_parquet:/data/parquet:rw
+      - cs_models:/models:ro
+      - cs_intel:/data/intel:ro
+    tmpfs:
+      - /tmp:size=128m,noexec,nosuid,nodev
+    networks:
+      - cs_internal
+    mem_limit: ${WORKER_MEM_LIMIT:-768m}
+    cpus: ${WORKER_CPUS:-1.5}
+    pids_limit: 128
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  packet-sandbox:
+    profiles: ["sandbox"]
+    build:
+      context: ../../network/sandbox
+      dockerfile: Dockerfile
+    container_name: cs-packet-sandbox
+    restart: "no"
+    # Strictly isolated offline container — ZERO network access, ZERO docker.sock
+    network_mode: none
+    read_only: true
+    user: "10001:10001"
+    environment:
+      CS_SANDBOX_TIMEOUT_SECONDS: ${CS_SANDBOX_TIMEOUT_SECONDS:-120}
+      CS_SANDBOX_MAX_OUTPUT_BYTES: ${CS_SANDBOX_MAX_OUTPUT_BYTES:-524288000}
+    volumes:
+      # Input is strictly read-only; output is a separate writable volume.
+      - cs_spool_in:/spool/in:ro
+      - cs_spool_out:/spool/out:rw
+    tmpfs:
+      - /tmp:size=128m,noexec,nosuid,nodev
+    mem_limit: ${SANDBOX_MEM_LIMIT:-768m}
+    cpus: ${SANDBOX_CPUS:-1.0}
+    pids_limit: 128
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  cs_pgdata:
+  cs_quarantine:
+  cs_spool_in:
+  cs_spool_out:
+  cs_parquet:
+  cs_models:
+  cs_intel:
+
+networks:
+  cs_internal:
+    driver: bridge
+    internal: true
