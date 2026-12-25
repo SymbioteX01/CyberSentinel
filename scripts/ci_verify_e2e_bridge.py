@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 from app.core.config import get_settings
-from app.core.db import get_engine, get_session_factory
+from app.core.db import get_session_factory
 from app.core.security import hash_password
 from app.main import create_app
 from app.models.entities import User
@@ -121,8 +121,6 @@ def main() -> None:
     os.environ["CS_DATA_DIR"] = str(data_dir)
     os.environ["COOKIE_SECURE"] = "false"
     get_settings.cache_clear()
-    get_engine.cache_clear()
-    get_session_factory.cache_clear()
     settings = get_settings()
     settings.cs_data_dir = str(data_dir)
     settings.cookie_secure = False
