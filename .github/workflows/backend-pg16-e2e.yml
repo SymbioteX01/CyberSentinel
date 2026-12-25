@@ -1,0 +1,98 @@
+name: Backend PostgreSQL 16 Runtime Verification
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "backend/alembic.ini"
+      - "backend/alembic/**"
+      - "backend/app/models/**"
+      - "backend/app/core/db.py"
+      - "backend/app/services/job_queue.py"
+      - "backend/app/services/audit.py"
+      - "infrastructure/docker/postgres-init/**"
+      - "scripts/ci_verify_pg16.py"
+      - ".github/workflows/backend-pg16-e2e.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-pg16-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pg16-verification:
+    name: Native PostgreSQL 16 Migrations & Concurrency
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    services:
+      postgres:
+        image: postgres:16.16-alpine
+        env:
+          POSTGRES_DB: cs_verify
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ${{ format('{0}-{1}', github.run_id, github.run_attempt) }}
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d cs_verify"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=12
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies
+        run: |
+          pip install --no-cache-dir -e ./packages/cybersentinel_core
+          pip install --no-cache-dir fastapi python-multipart pydantic pydantic-settings sqlalchemy alembic "psycopg[binary]" argon2-cffi pyjwt structlog pyarrow duckdb
+
+      - name: Provision least-privilege cs_migrator and cs_app roles
+        run: |
+          set -eu
+          MIG_PW="$(openssl rand -hex 24)"
+          APP_PW="$(openssl rand -hex 24)"
+          echo "::add-mask::${MIG_PW}"
+          echo "::add-mask::${APP_PW}"
+          echo "CS_MIG_PW=${MIG_PW}" >> "$GITHUB_ENV"
+          echo "CS_APP_PW=${APP_PW}" >> "$GITHUB_ENV"
+          PGPASSWORD="${{ format('{0}-{1}', github.run_id, github.run_attempt) }}" \
+            psql -h 127.0.0.1 -p 5432 -U postgres -d cs_verify -v ON_ERROR_STOP=1 <<SQL
+            CREATE ROLE cs_migrator LOGIN PASSWORD '${MIG_PW}' NOSUPERUSER NOCREATEDB NOCREATEROLE;
+            CREATE ROLE cs_app LOGIN PASSWORD '${APP_PW}' NOSUPERUSER NOCREATEDB NOCREATEROLE;
+            REVOKE ALL ON DATABASE cs_verify FROM PUBLIC;
+            GRANT CONNECT ON DATABASE cs_verify TO cs_migrator, cs_app;
+            REVOKE ALL ON SCHEMA public FROM PUBLIC;
+            GRANT USAGE, CREATE ON SCHEMA public TO cs_migrator;
+            GRANT USAGE ON SCHEMA public TO cs_app;
+            ALTER DEFAULT PRIVILEGES FOR ROLE cs_migrator IN SCHEMA public
+              GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO cs_app;
+            ALTER DEFAULT PRIVILEGES FOR ROLE cs_migrator IN SCHEMA public
+              GRANT USAGE, SELECT ON SEQUENCES TO cs_app;
+          SQL
+
+      - name: Run native PostgreSQL 16 Alembic, schema, concurrency, and RBAC checks
+        env:
+          PYTHONPATH: backend:packages/cybersentinel_core/src
+        run: |
+          set -eu
+          export DATABASE_MIGRATOR_URL="postgresql+psycopg://cs_migrator:${CS_MIG_PW}@127.0.0.1:5432/cs_verify"
+          export DATABASE_URL="postgresql+psycopg://cs_app:${CS_APP_PW}@127.0.0.1:5432/cs_verify"
+          python scripts/ci_verify_pg16.py --out-dir artifacts
+
+      - name: Upload non-sensitive PostgreSQL 16 verification report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pg16-runtime-verification-report
+          path: artifacts/
+          retention-days: 14
