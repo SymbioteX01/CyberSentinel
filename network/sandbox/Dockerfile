@@ -6,19 +6,23 @@
 
 FROM debian:bookworm-slim
 
-# Pinned release metadata — build FAILS if installed binaries do not match exact versions.
-# NOTE: Debian Bookworm main does NOT ship Suricata 6.0.10; official bookworm-backports
-# ships Suricata 1:7.0.10-1~bpo12+1.
+# Pinned release metadata — verified against live repository indexes (2026-12-26).
+# NOTE:
+#   - Debian Bookworm main does NOT ship Suricata 6.0.10; official bookworm-backports
+#     ships suricata=1:7.0.10-1~bpo12+1 (amd64).
+#   - OBS security:zeek/Debian_12 no longer ships zeek-6.0; current LTS line is
+#     zeek-9.0=9.0.2-0 (amd64) signed by fingerprint F9FA0223B56B116C363737EF5DA57BDD6DD785CA.
 ARG SURICATA_PKG_VERSION="1:7.0.10-1~bpo12+1"
 ARG SURICATA_VERSION="7.0.10"
-ARG ZEEK_PACKAGE="zeek-6.0"
-ARG ZEEK_VERSION="6.0.9"
-# Optional exact Debian revision pin for OBS (e.g. "6.0.9-0") when verified via apt-cache madison.
-ARG ZEEK_PKG_VERSION=""
+ARG ZEEK_PACKAGE="zeek-9.0"
+ARG ZEEK_PKG_VERSION="9.0.2-0"
+ARG ZEEK_VERSION="9.0.2"
+ARG ZEEK_OBS_KEY_FPR="F9FA0223B56B116C363737EF5DA57BDD6DD785CA"
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PATH="/opt/zeek/bin:/usr/local/bin:/usr/bin:/bin" \
     CS_ZEEK_VERSION=${ZEEK_VERSION} \
+    CS_ZEEK_PKG_VERSION=${ZEEK_PKG_VERSION} \
     CS_SURICATA_VERSION=${SURICATA_VERSION} \
     CS_SURICATA_PKG_VERSION=${SURICATA_PKG_VERSION}
 
@@ -31,6 +35,7 @@ RUN groupadd --gid 10001 sandbox \
 
 # 1. Base tooling + Suricata from official Debian bookworm-backports (strictly pinned).
 RUN set -eu \
+    && test -n "${SURICATA_PKG_VERSION}" \
     && echo "deb http://deb.debian.org/debian bookworm-backports main" > /etc/apt/sources.list.d/bookworm-backports.list \
     && apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -44,19 +49,20 @@ RUN set -eu \
     && rm -rf /var/lib/apt/lists/*
 
 # 2. Zeek from official openSUSE Build Service (security:zeek/Debian_12) via signed keyring.
-#    No apt-key, no fallback to unpinned "latest". Fails build on missing/mismatched version.
+#    Verifies exact PGP key fingerprint AND requires mandatory exact ZEEK_PKG_VERSION.
+#    No apt-key, no fallback to unpinned package revisions.
 RUN set -eu \
+    && test -n "${ZEEK_PKG_VERSION}" \
     && curl -fsSL https://download.opensuse.org/repositories/security:zeek/Debian_12/Release.key \
         | gpg --dearmor -o /etc/apt/keyrings/security_zeek.gpg \
     && chmod 0644 /etc/apt/keyrings/security_zeek.gpg \
+    && gpg --show-keys --with-colons /etc/apt/keyrings/security_zeek.gpg \
+        | awk -F: '/^fpr:/ {print $10}' \
+        | grep -Fxq "${ZEEK_OBS_KEY_FPR}" \
     && echo "deb [signed-by=/etc/apt/keyrings/security_zeek.gpg] https://download.opensuse.org/repositories/security:/zeek/Debian_12/ /" \
         > /etc/apt/sources.list.d/security_zeek.list \
     && apt-get update \
-    && if [ -n "${ZEEK_PKG_VERSION}" ]; then \
-         apt-get install -y --no-install-recommends "${ZEEK_PACKAGE}=${ZEEK_PKG_VERSION}"; \
-       else \
-         apt-get install -y --no-install-recommends "${ZEEK_PACKAGE}"; \
-       fi \
+    && apt-get install -y --no-install-recommends "${ZEEK_PACKAGE}=${ZEEK_PKG_VERSION}" \
     && apt-get purge -y --auto-remove curl gnupg \
     && rm -rf /var/lib/apt/lists/*
 

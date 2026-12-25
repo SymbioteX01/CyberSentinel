@@ -373,8 +373,13 @@ def test_sandbox_dockerfile_reproducibility_and_security_invariants():
         ln for ln in dockerfile.splitlines() if not ln.lstrip().startswith("#")
     )
     assert "apt-key" not in active
-    assert 'ZEEK_PACKAGE="zeek-6.0"' in dockerfile
-    assert 'ZEEK_VERSION="6.0.9"' in dockerfile
+    assert 'ZEEK_PACKAGE="zeek-9.0"' in dockerfile
+    assert 'ZEEK_PKG_VERSION="9.0.2-0"' in dockerfile
+    assert 'ZEEK_VERSION="9.0.2"' in dockerfile
+    assert 'ZEEK_OBS_KEY_FPR="F9FA0223B56B116C363737EF5DA57BDD6DD785CA"' in dockerfile
+    assert 'test -n "${ZEEK_PKG_VERSION}"' in dockerfile
+    assert 'grep -Fxq "${ZEEK_OBS_KEY_FPR}"' in dockerfile
+    assert '"${ZEEK_PACKAGE}=${ZEEK_PKG_VERSION}"' in dockerfile
     assert "apt-get purge -y --auto-remove curl gnupg" in dockerfile
     # PATH & build-time verification hooks
     assert "/opt/zeek/bin" in dockerfile
