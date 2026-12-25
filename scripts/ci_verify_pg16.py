@@ -99,11 +99,11 @@ def main() -> None:
     cur0 = _run_alembic(["current"], env)
     assert cur0.returncode == 0, f"alembic current failed: {cur0.stderr}"
 
-    # 2. Fresh upgrade head (0001 -> 0002 -> 0003 -> 0004)
+    # 2. Fresh upgrade head (0001 -> 0002 -> 0003 -> 0004 -> 0005)
     up1 = _run_alembic(["upgrade", "head"], env)
     assert up1.returncode == 0, f"alembic upgrade head failed: {up1.stderr}"
     cur1 = _run_alembic(["current"], env)
-    assert "0004_packet_sandbox_metadata" in cur1.stdout
+    assert "0005_incident_management" in cur1.stdout
 
     mig_eng = create_engine(mig_url, future=True)
     with mig_eng.connect() as conn:
@@ -121,7 +121,8 @@ def main() -> None:
             grants[tbl] = [r[0] for r in rows]
 
     snap1 = _snapshot_schema(mig_eng)
-    assert len(snap1) == 21, f"Expected 21 tables, got {len(snap1)}"
+    assert len(snap1) == 22, f"Expected 22 tables, got {len(snap1)}"
+    assert "incident_evidence_links" in snap1
     ij = snap1["ingestion_jobs"]
     ij_cols = [c[0] for c in ij["columns"]]
     assert len(ij_cols) == 38, f"Expected 38 ingestion_jobs columns, got {len(ij_cols)}"
