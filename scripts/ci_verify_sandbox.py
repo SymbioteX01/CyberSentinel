@@ -270,7 +270,7 @@ def main() -> None:
             report["modes"][mode] = {
                 "exit_code": rc,
                 "engine_version": validated.engine_version,
-                "zeek_logs": sorted(p.name for p in validated.zeek_logs),
+                "zeek_logs": sorted(validated.zeek_logs.keys()),
                 "suricata_eve_present": validated.suricata_eve_path is not None,
                 "observed_files": list(validated.observed_files),
                 "output_manifest_sha256": validated.output_manifest_sha256,
@@ -278,11 +278,13 @@ def main() -> None:
                 "suricata_output_sha256": validated.suricata_output_sha256,
             }
             if mode == "BOTH":
-                for zp in validated.zeek_logs:
-                    if zp.name == "conn.log":
-                        report["pipeline"]["zeek_conn"] = feed_pipeline(
-                            uuid.uuid4(), zp, SourceFormat.ZEEK_JSON, data_dir
-                        )
+                if "conn.log" in validated.zeek_logs:
+                    report["pipeline"]["zeek_conn"] = feed_pipeline(
+                        uuid.uuid4(),
+                        validated.zeek_logs["conn.log"],
+                        SourceFormat.ZEEK_JSON,
+                        data_dir,
+                    )
                 if validated.suricata_eve_path is not None:
                     report["pipeline"]["suricata_eve"] = feed_pipeline(
                         uuid.uuid4(),
