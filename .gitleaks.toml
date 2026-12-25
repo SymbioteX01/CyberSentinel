@@ -5,7 +5,7 @@ useDefault = true
 
 # Narrowly allowlist ONLY the public openSUSE Build Service PGP signing-key
 # fingerprint for security:zeek/Debian_12 (verified public key metadata, NOT a secret).
-[[allowlists]]
+[allowlist]
 description = "Public OBS security:zeek/Debian_12 PGP signing-key fingerprint (ZEEK_OBS_KEY_FPR)"
 condition = "AND"
 paths = [
