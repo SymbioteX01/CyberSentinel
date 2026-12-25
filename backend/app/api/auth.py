@@ -273,19 +273,41 @@ def me(user: User = Depends(get_current_user)) -> UserSummary:
     return UserSummary(id=str(user.id), username=user.username, email=user.email, role=user.role)
 
 
+@router.get("/audit-logs/verify")
+def verify_audit_logs_integrity(
+    _user: User = Depends(require_admin_or_auditor),
+    db: Session = Depends(get_db),
+) -> dict:
+    chain_valid, total_entries, broken_at_id = verify_audit_chain(db)
+    return {
+        "chain_valid": chain_valid,
+        "total_entries": total_entries,
+        "first_broken_id": broken_at_id,
+    }
+
+
 @router.get("/audit-logs")
 def list_audit_logs(
+    resource_type: str | None = Query(default=None, max_length=64),
+    resource_id: str | None = Query(default=None, max_length=128),
+    since: datetime | None = Query(default=None),
+    until: datetime | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     _user: User = Depends(require_admin_or_auditor),
     db: Session = Depends(get_db),
 ) -> dict:
     chain_valid, total_entries, broken_at_id = verify_audit_chain(db)
-    rows = (
-        db.execute(select(AuditLog).order_by(desc(AuditLog.id)).offset(offset).limit(limit))
-        .scalars()
-        .all()
-    )
+    stmt = select(AuditLog)
+    if resource_type is not None:
+        stmt = stmt.where(AuditLog.resource_type == resource_type)
+    if resource_id is not None:
+        stmt = stmt.where(AuditLog.resource_id == resource_id)
+    if since is not None:
+        stmt = stmt.where(AuditLog.created_at >= _as_utc(since))
+    if until is not None:
+        stmt = stmt.where(AuditLog.created_at <= _as_utc(until))
+    rows = db.execute(stmt.order_by(desc(AuditLog.id)).offset(offset).limit(limit)).scalars().all()
     return {
         "chain_valid": chain_valid,
         "total_entries": total_entries,

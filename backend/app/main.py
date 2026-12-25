@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.api.analytics import router as analytics_router
 from app.api.auth import router as auth_router
+from app.api.incidents import router as incidents_router
 from app.api.ingestion import router as ingestion_router
 from app.core.config import get_settings
 from app.core.db import check_db_ready, get_db
@@ -39,6 +40,7 @@ def create_app() -> FastAPI:
     app.include_router(auth_router)
     app.include_router(ingestion_router)
     app.include_router(analytics_router)
+    app.include_router(incidents_router)
 
     @app.get("/api/v1/health", tags=["system"])
     def health(db: Session = Depends(get_db)) -> dict:
