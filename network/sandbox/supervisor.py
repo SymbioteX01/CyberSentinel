@@ -24,6 +24,39 @@ from pathlib import Path
 _SAFE_ID_RE = re.compile(r"^[a-fA-F0-9-]{36}$")
 _SAFE_PCAP_RE = re.compile(r"^[a-zA-Z0-9._-]+\.(pcap|pcapng)$")
 _ALLOWED_MODES = frozenset({"ZEEK", "SURICATA", "BOTH"})
+SPOOL_PROTOCOL_VERSION = "spool_v1"
+HEARTBEAT_FILENAME = ".supervisor_heartbeat.json"
+_STOP_DAEMON = False
+
+
+def _atomic_write_json(target: Path, payload: dict) -> None:
+    """Write JSON atomically using sibling .tmp file + flush + fsync + os.replace."""
+    data = json.dumps(payload, indent=2).encode("utf-8")
+    tmp = target.parent / f".{target.name}.{os.getpid()}.tmp"
+    try:
+        with open(tmp, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, target)
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def _write_heartbeat(spool_out: Path) -> None:
+    spool_out.mkdir(parents=True, exist_ok=True)
+    _atomic_write_json(
+        spool_out / HEARTBEAT_FILENAME,
+        {
+            "protocol_version": SPOOL_PROTOCOL_VERSION,
+            "pid": os.getpid(),
+            "ts_utc": datetime.now(UTC).isoformat(),
+        },
+    )
 
 DEFAULT_SPOOL_IN = Path("/spool/in")
 DEFAULT_SPOOL_OUT = Path("/spool/out")
@@ -115,6 +148,9 @@ def _validate_manifest(manifest_path: Path, expected_job_id: str) -> dict:
     mode = doc.get("engine_mode")
     if mode not in _ALLOWED_MODES:
         raise ValueError(f"Unsupported engine_mode: {mode}")
+    proto = doc.get("protocol_version", SPOOL_PROTOCOL_VERSION)
+    if proto != SPOOL_PROTOCOL_VERSION:
+        raise ValueError(f"Unsupported protocol_version: {proto}")
     name = doc.get("input_filename", "")
     if not _SAFE_PCAP_RE.match(name) or ".." in name or "/" in name or "\\" in name:
         raise ValueError("Invalid input_filename in manifest")
@@ -151,7 +187,7 @@ def execute_sandbox_job(
             "started_at_utc": started,
             "completed_at_utc": datetime.now(UTC).isoformat(),
         }
-        status_path.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+        _atomic_write_json(status_path, doc)
         return 2
 
     input_path = spool_in / manifest["input_filename"]
@@ -225,6 +261,7 @@ def execute_sandbox_job(
         return _write_fail(status_path, manifest, started, 122, "output_size_limit_exceeded")
 
     status_doc = {
+        "protocol_version": SPOOL_PROTOCOL_VERSION,
         "sandbox_job_id": sandbox_job_id,
         "input_sha256": actual_sha,
         "engine_mode": mode,
@@ -236,7 +273,7 @@ def execute_sandbox_job(
         "started_at_utc": started,
         "completed_at_utc": datetime.now(UTC).isoformat(),
     }
-    status_path.write_text(json.dumps(status_doc, indent=2), encoding="utf-8")
+    _atomic_write_json(status_path, status_doc)
     return exit_code
 
 
@@ -248,6 +285,7 @@ def _write_fail(
     reason: str,
 ) -> int:
     doc = {
+        "protocol_version": SPOOL_PROTOCOL_VERSION,
         "sandbox_job_id": manifest["sandbox_job_id"],
         "input_sha256": manifest.get("input_sha256", ""),
         "engine_mode": manifest.get("engine_mode"),
@@ -259,13 +297,90 @@ def _write_fail(
         "started_at_utc": started,
         "completed_at_utc": datetime.now(UTC).isoformat(),
     }
-    status_path.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+    _atomic_write_json(status_path, doc)
     return code
 
 
+def _handle_stop(_signum: int, _frame) -> None:
+    global _STOP_DAEMON
+    _STOP_DAEMON = True
+
+
+def run_daemon(
+    *,
+    spool_in: Path = DEFAULT_SPOOL_IN,
+    spool_out: Path = DEFAULT_SPOOL_OUT,
+    poll_seconds: float = 1.0,
+    max_iterations: int | None = None,
+    zeek_policy: Path = DEFAULT_ZEEK_POLICY,
+    suricata_cfg: Path = DEFAULT_SURICATA_CFG,
+    suricata_rules: Path = DEFAULT_SURICATA_RULES,
+) -> int:
+    """Poll read-only spool_in sequentially and publish atomic results to spool_out."""
+    import time
+
+    global _STOP_DAEMON
+    _STOP_DAEMON = False
+    signal.signal(signal.SIGINT, _handle_stop)
+    signal.signal(signal.SIGTERM, _handle_stop)
+
+    seen: set[str] = set()
+    iters = 0
+    _write_heartbeat(spool_out)
+
+    while not _STOP_DAEMON:
+        iters += 1
+        _write_heartbeat(spool_out)
+        if spool_in.is_dir():
+            for entry in sorted(spool_in.iterdir()):
+                if _STOP_DAEMON:
+                    break
+                if entry.is_symlink() or not entry.is_file():
+                    continue
+                if entry.name.startswith(".") or not entry.name.endswith(".manifest.json"):
+                    continue
+                jid = entry.name[: -len(".manifest.json")]
+                if not _SAFE_ID_RE.match(jid) or jid in seen:
+                    continue
+                if (spool_out / jid / "status.json").is_file():
+                    seen.add(jid)
+                    continue
+                seen.add(jid)
+                execute_sandbox_job(
+                    jid,
+                    spool_in=spool_in,
+                    spool_out=spool_out,
+                    zeek_policy=zeek_policy,
+                    suricata_cfg=suricata_cfg,
+                    suricata_rules=suricata_rules,
+                )
+                _write_heartbeat(spool_out)
+
+        if max_iterations is not None and iters >= max_iterations:
+            break
+        time.sleep(max(0.1, poll_seconds))
+    return 0
+
+
 def main() -> None:
+    if len(sys.argv) >= 2 and sys.argv[1] == "--daemon":
+        import argparse
+
+        parser = argparse.ArgumentParser(prog="supervisor.py --daemon")
+        parser.add_argument("--daemon", action="store_true")
+        parser.add_argument("--poll-seconds", type=float, default=1.0)
+        parser.add_argument("--spool-in", type=Path, default=DEFAULT_SPOOL_IN)
+        parser.add_argument("--spool-out", type=Path, default=DEFAULT_SPOOL_OUT)
+        args = parser.parse_args()
+        sys.exit(
+            run_daemon(
+                spool_in=args.spool_in,
+                spool_out=args.spool_out,
+                poll_seconds=args.poll_seconds,
+            )
+        )
     if len(sys.argv) != 2:
-        print("Usage: supervisor.py <sandbox_job_uuid>", file=sys.stderr)
+        print("Usage: supervisor.py <sandbox_job_uuid> | --daemon [--poll-seconds N]", file=sys.stderr)
         sys.exit(2)
     sys.exit(execute_sandbox_job(sys.argv[1]))
 
