@@ -1,0 +1,111 @@
+name: Sandbox Live Runtime Verification
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "network/**"
+      - "backend/app/services/pcap_validator.py"
+      - "backend/app/services/sandbox_protocol.py"
+      - "backend/app/services/streaming_parser.py"
+      - "backend/app/services/normalizer.py"
+      - "backend/app/services/parquet_writer.py"
+      - "backend/app/services/duckdb_analytics.py"
+      - "infrastructure/docker/docker-compose.yml"
+      - "scripts/ci_verify_sandbox.py"
+      - ".github/workflows/sandbox-runtime-verification.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sandbox-runtime-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  live-sandbox-verification:
+    name: Build & Verify Zeek/Suricata Sandbox Container
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python test dependencies
+        run: |
+          pip install --no-cache-dir -e ./packages/cybersentinel_core
+          pip install --no-cache-dir pyarrow duckdb pydantic pydantic-settings structlog sqlalchemy pyyaml
+
+      - name: Inspect runner hardware and Docker environment
+        run: |
+          echo "=== RUNNER SPECS ==="
+          nproc
+          free -h
+          df -h /
+          docker version
+          docker info --format 'ServerVersion={{.ServerVersion}} OS={{.OperatingSystem}} Arch={{.Architecture}} MemTotal={{.MemTotal}} NCPU={{.NCPU}}'
+
+      - name: Build packet-sandbox image (pinned Zeek 9.0.2-0 & Suricata 1:7.0.10-1~bpo12+1)
+        run: |
+          docker build \
+            -f network/sandbox/Dockerfile \
+            --build-arg ZEEK_PACKAGE=zeek-9.0 \
+            --build-arg ZEEK_PKG_VERSION=9.0.2-0 \
+            --build-arg ZEEK_VERSION=9.0.2 \
+            --build-arg SURICATA_PKG_VERSION=1:7.0.10-1~bpo12+1 \
+            --build-arg SURICATA_VERSION=7.0.10 \
+            -t cybersentinel-packet-sandbox:ci \
+            .
+          mkdir -p artifacts
+          docker image inspect cybersentinel-packet-sandbox:ci \
+            --format 'ImageID={{.Id}} RepoDigests={{.RepoDigests}} Created={{.Created}} User={{.Config.User}} Entrypoint={{.Config.Entrypoint}}' \
+            | tee artifacts/image_metadata.txt
+
+      - name: Verify installed binaries, files, and non-root identity
+        run: |
+          docker run --rm \
+            --network none \
+            --read-only \
+            --cap-drop ALL \
+            --security-opt no-new-privileges:true \
+            --user 10001:10001 \
+            --memory 768m \
+            --cpus 1.0 \
+            --pids-limit 128 \
+            --entrypoint /bin/sh \
+            cybersentinel-packet-sandbox:ci \
+            -c '
+              set -eu
+              echo "UID_GID=$(id -u):$(id -g)"
+              test "$(id -u):$(id -g)" = "10001:10001"
+              /opt/zeek/bin/zeek --version
+              /usr/bin/suricata -V
+              test -f /app/supervisor.py
+              test -x /app/entrypoint.sh
+              test -r /app/zeek/offline.zeek
+              test -r /app/suricata/suricata-offline.yaml
+              test -r /etc/suricata/rules/local-mvp.rules
+              echo "ALL_BINARY_AND_FILE_CHECKS=PASSED"
+            ' | tee artifacts/binary_checks.txt
+
+      - name: Execute live container security, ZEEK/SURICATA/BOTH, and CNES/Parquet/DuckDB checks
+        env:
+          PYTHONPATH: backend:packages/cybersentinel_core/src
+        run: |
+          python scripts/ci_verify_sandbox.py \
+            --image cybersentinel-packet-sandbox:ci \
+            --out-dir artifacts
+
+      - name: Upload non-sensitive verification report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sandbox-runtime-verification-report
+          path: artifacts/
+          retention-days: 14
