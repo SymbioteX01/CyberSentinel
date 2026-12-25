@@ -110,6 +110,7 @@ users ──< refresh_tokens
 | `0002_unique_ingestion_sha256` | `0001_initial_schema` | Adds database-level `UNIQUE` constraint `uq_ingestion_jobs_file_sha256` on `ingestion_jobs(file_sha256)`. |
 | `0003_ingestion_job_queue` | `0002_unique_ingestion_sha256` | Adds 8 job-queue/Parquet columns (`parquet_sha256`, `feature_profile`, `worker_id`, `lease_expires_at`, `attempt_count`, `max_attempts`, `next_attempt_at`, `last_error`), 3 queue indexes, and PostgreSQL check constraint `ck_ingestion_jobs_status`. |
 | `0004_packet_sandbox_metadata` | `0003_ingestion_job_queue` | Adds 13 packet-sandbox provenance columns (`capture_format`, `processing_engine`, `engine_version`, `engine_configuration_version`, `ruleset_version`, `sandbox_job_id`, `sandbox_started_at`, `sandbox_completed_at`, `sandbox_exit_code`, `sandbox_failure_reason`, `output_manifest_sha256`, `zeek_output_sha256`, `suricata_output_sha256`) and `ix_ingestion_jobs_sandbox_job_id`. |
+| `0005_incident_management` | `0004_packet_sandbox_metadata` | Adds `incident_evidence_links` (table #22, FK `ingestion_jobs.id ON DELETE RESTRICT`, `UNIQUE(incident_id, ingestion_job_id)`), adds `created_by`/`created_at`/`expires_at` to `response_recommendations`, extends `ck_response_rec_status` with `cancelled`/`expired`, adds `ck_incidents_status` and `ck_incidents_severity`, and reaffirms `REVOKE UPDATE, DELETE` on `audit_logs` and `incident_notes` for `cs_app`. |
 
 ### Standard Commands
 - **Upgrade fresh DB:** `alembic upgrade head` (using `DATABASE_MIGRATOR_URL` as `cs_migrator`).

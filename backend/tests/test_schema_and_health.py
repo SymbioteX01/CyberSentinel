@@ -34,6 +34,7 @@ EXPECTED_TABLES = {
     "alerts",
     "incidents",
     "incident_alerts",
+    "incident_evidence_links",
     "incident_notes",
     "response_recommendations",
 }
@@ -46,7 +47,8 @@ def _make_memory_session():
 
 
 def test_exact_21_tables_present_and_no_partitioning():
-    assert len(Base.metadata.tables) == 21
+    assert len(Base.metadata.tables) == 22
+    assert "incident_evidence_links" in Base.metadata.tables
     assert set(Base.metadata.tables.keys()) == EXPECTED_TABLES
     assert "normalized_events" not in Base.metadata.tables
 

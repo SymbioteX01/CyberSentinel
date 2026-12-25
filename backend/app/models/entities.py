@@ -493,6 +493,39 @@ class Incident(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('open', 'investigating', 'contained', 'resolved', 'closed')",
+            name="ck_incidents_status",
+        ),
+        CheckConstraint(
+            "severity IN ('critical', 'high', 'medium', 'low', 'info')",
+            name="ck_incidents_severity",
+        ),
+    )
+
+
+class IncidentEvidenceLink(Base):
+    __tablename__ = "incident_evidence_links"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
+    incident_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("incidents.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    ingestion_job_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("ingestion_jobs.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    evidence_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    description: Mapped[str] = mapped_column(String(512), nullable=False, default="")
+    linked_by: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    linked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("incident_id", "ingestion_job_id", name="uq_incident_evidence_job"),
+    )
+
 
 class IncidentAlert(Base):
     __tablename__ = "incident_alerts"
@@ -531,6 +564,11 @@ class ResponseRecommendation(Base):
     target_ref: Mapped[str] = mapped_column(String(256), nullable=False)
     rationale: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="proposed")
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     approved_by: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
@@ -539,7 +577,7 @@ class ResponseRecommendation(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "status IN ('proposed', 'approved', 'rejected', 'exported')",
+            "status IN ('proposed', 'approved', 'rejected', 'cancelled', 'expired', 'exported')",
             name="ck_response_rec_status",
         ),
     )
