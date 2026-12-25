@@ -22,6 +22,16 @@ Static, non-root, offline sibling container for processing untrusted **PCAP** an
 - **Build-time verification hooks:** Dockerfile fails the build if `/opt/zeek/bin/zeek --version` does not match `ZEEK_VERSION`, `/usr/bin/suricata -V` does not match `SURICATA_VERSION`, `supervisor.py` fails `py_compile`, configs/rules are unreadable, or `sandbox` UID/GID != `10001:10001`.
 - **Rule disclaimer:** Absence of a Suricata alert does **not** prove captured traffic is benign.
 
-## Pending Runtime Verification
+## Static-Spool Bridge Protocol (`spool_v1`)
 
-Live container build (`docker build`), OBS package availability check (`apt-cache madison zeek-6.0`), and runtime isolation inspection (`docker inspect`) have **not yet been executed** on the current `7.91 GB` RAM Windows 10 host (`~2.00 GB` free RAM, no `.wslconfig`). See `docs/SECURITY_THREAT_MODEL.md` for container-escape trust assumptions.
+- **Worker mode:** Set `CS_SANDBOX_MODE=spool` to enable `StaticSpoolSandboxClient` (default `disabled` uses fail-closed `UnavailableSandboxClient`). Zero `docker.sock` or Docker API access.
+- **Sandbox daemon:** `supervisor.py --daemon --poll-seconds 1.0` polls `/spool/in:ro` sequentially and atomically publishes results to `/spool/out:rw`.
+- **Atomic staging:** Worker writes `<sb_job_id>.<ext>.tmp` → `fsync` → `os.replace`, then `<sb_job_id>.manifest.json.tmp` → `fsync` → `os.replace`. Supervisor writes `<sb_job_id>/status.json.tmp` → `fsync` → `os.replace` last.
+- **Liveness heartbeat:** Supervisor atomically refreshes `/spool/out/.supervisor_heartbeat.json`; `StaticSpoolSandboxClient` fails closed immediately with `SandboxUnavailableError` if missing, stale, or mismatched `protocol_version`.
+- **Trust boundary:** A compromised parser running inside the sandbox container could modify files inside `/spool/out:rw` or exhaust output spool space; SHA-256 provenance and `validate_sandbox_output` protect integrity and reject malformed/unexpected outputs, **not** cryptographic authenticity against a compromised sandbox.
+
+## Runtime Verification Status
+
+- **GitHub Actions (`ubuntu-latest`, PR #6):** Standalone image build, `docker inspect` (13/13), Zeek `9.0.2`, Suricata `7.0.10`, `ZEEK`/`SURICATA`/`BOTH`, and CNES/Parquet/DuckDB verified live.
+- **GitHub Actions (PR #7):** Native **PostgreSQL 16.16** migrations (`0001→0004`), concurrency (`UNIQUE`, `SKIP LOCKED`, `pg_advisory_xact_lock`), and `cs_app` immutability verified live.
+- **Local Windows 10 host (`7.91 GB` RAM):** Live Docker Desktop / WSL execution remains blocked by RAM safety gate.

@@ -47,3 +47,7 @@
 - **Dependencies / Containers:** `Trivy` image/filesystem scan; `pip-audit` / `npm audit` when online during build.
 - **Database Roles:** `cs_migrator` (DDL only) separated from `cs_app` (DML only, immutable `audit_logs`).
 - **Authorized Lab Boundary:** Zero active network scanning; PCAP replay occurs exclusively in isolated offline lab setups.
+- **Static-Spool Bridge (`spool_v1`) Residual Risks:**
+  - `StaticSpoolSandboxClient` gives the worker **zero** Docker socket/API access and fails closed when the supervisor heartbeat is absent, stale, or reports an incompatible `protocol_version`.
+  - **Shared output spool:** A compromised parser inside `packet-sandbox` has write access to `/spool/out:rw` (UID `10001:10001`) and could forge completion metadata, alter another job's output inside the same volume, or fill the volume. SHA-256 provenance detects tampering relative to input hashes and `validate_sandbox_output` enforces allowlists, symlink/traversal rejection, UTF-8/JSON validity, and byte/line/record limits — it is **not** cryptographic authentication against a compromised sandbox.
+  - **Mitigations:** Sequential single-supervisor processing, per-job UUID directories, read-only `/spool/in:ro`, non-root `10001:10001`, `network_mode: none`, `read_only: true`, `cap_drop: ALL`, `no-new-privileges:true`, bounded CPU/memory/PIDs/tmpfs, and explicit `CS_SANDBOX_MODE=disabled` fail-closed default.
