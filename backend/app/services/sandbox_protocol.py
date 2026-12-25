@@ -31,6 +31,8 @@ class EngineMode(StrEnum):
 
 ENGINE_CONFIG_VERSION = "v1.0.0"
 RULESET_VERSION = "local-mvp-v1.0.0"
+SPOOL_PROTOCOL_VERSION = "spool_v1"
+HEARTBEAT_FILENAME = ".supervisor_heartbeat.json"
 
 ALLOWED_ZEEK_LOGS: frozenset[str] = frozenset(
     {
@@ -58,6 +60,7 @@ class SandboxUnavailableError(RuntimeError):
 class SandboxJobManifest(BaseModel):
     model_config = ConfigDict(frozen=True)
 
+    protocol_version: str = SPOOL_PROTOCOL_VERSION
     sandbox_job_id: str
     upload_job_id: str
     input_sha256: str = Field(min_length=64, max_length=64)
@@ -275,26 +278,155 @@ def validate_sandbox_output(
     )
 
 
+def _atomic_write_bytes(target: Path, data: bytes) -> None:
+    """Write bytes to a sibling .tmp file, flush+fsync, and atomically rename into place."""
+    tmp = target.parent / f".{target.name}.{uuid.uuid4().hex}.tmp"
+    try:
+        with open(tmp, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, target)
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
 def stage_spool_input(
     *,
     capture_path: Path,
     manifest: SandboxJobManifest,
     spool_in_dir: Path,
 ) -> tuple[Path, Path]:
-    """Copy a validated capture and manifest into the restricted read-only sandbox input spool."""
+    """Atomically stage a validated capture and manifest into the sandbox input spool.
+
+    Ordering invariant: the capture file is fully flushed, fsynced, chmod 0444,
+    and renamed BEFORE the manifest file is published, so the polling supervisor
+    can never discover a manifest referencing a partially written capture.
+    """
     spool_in_dir.mkdir(parents=True, exist_ok=True)
     cap_dest = spool_in_dir / manifest.input_filename
     man_dest = spool_in_dir / f"{manifest.sandbox_job_id}.manifest.json"
     if cap_dest.exists() or man_dest.exists():
         raise SandboxSecurityError("Spool input target already exists; refusing overwrite")
 
-    with open(capture_path, "rb") as src, open(cap_dest, "wb") as dst:
-        while chunk := src.read(65_536):
-            dst.write(chunk)
-    man_dest.write_text(manifest.model_dump_json(indent=2), encoding="utf-8")
+    cap_tmp = spool_in_dir / f".{manifest.input_filename}.{uuid.uuid4().hex}.tmp"
     try:
-        os.chmod(cap_dest, 0o444)
+        with open(capture_path, "rb") as src, open(cap_tmp, "wb") as dst:
+            while chunk := src.read(65_536):
+                dst.write(chunk)
+            dst.flush()
+            os.fsync(dst.fileno())
+        try:
+            os.chmod(cap_tmp, 0o444)
+        except OSError:
+            pass
+        os.replace(cap_tmp, cap_dest)
+    except Exception:
+        try:
+            cap_tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+    _atomic_write_bytes(man_dest, manifest.model_dump_json(indent=2).encode("utf-8"))
+    try:
         os.chmod(man_dest, 0o444)
     except OSError:
         pass
     return cap_dest, man_dest
+
+
+def is_supervisor_alive(spool_out_dir: Path, *, max_age_seconds: float = 30.0) -> bool:
+    """Return True if the static sandbox supervisor heartbeat is present and fresh."""
+    hb_path = spool_out_dir / HEARTBEAT_FILENAME
+    try:
+        if hb_path.is_symlink() or not hb_path.is_file():
+            return False
+        if hb_path.stat().st_size > 4096:
+            return False
+        doc = json.loads(hb_path.read_text(encoding="utf-8"))
+        if doc.get("protocol_version") != SPOOL_PROTOCOL_VERSION:
+            return False
+        ts_raw = doc.get("ts_utc")
+        if not isinstance(ts_raw, str):
+            return False
+        ts = datetime.fromisoformat(ts_raw)
+        age = (datetime.now(UTC) - ts).total_seconds()
+        return -5.0 <= age <= max_age_seconds
+    except (OSError, ValueError, json.JSONDecodeError):
+        return False
+
+
+class StaticSpoolSandboxClient:
+    """Production SandboxClient using the versioned static-spool filesystem protocol.
+
+    Security invariants:
+    - ZERO /var/run/docker.sock, Docker API, or container lifecycle control.
+    - ZERO shell/subprocess execution.
+    - Fails closed (SandboxUnavailableError) if supervisor heartbeat is missing/stale
+      or completion times out.
+    - Validates all returned outputs strictly via validate_sandbox_output().
+    """
+
+    def __init__(
+        self,
+        *,
+        poll_interval_seconds: float = 0.25,
+        heartbeat_max_age_seconds: float = 30.0,
+        require_heartbeat: bool = True,
+        timeout_grace_seconds: float = 30.0,
+    ) -> None:
+        self.poll_interval_seconds = max(0.05, poll_interval_seconds)
+        self.heartbeat_max_age_seconds = max(1.0, heartbeat_max_age_seconds)
+        self.require_heartbeat = require_heartbeat
+        self.timeout_grace_seconds = max(1.0, timeout_grace_seconds)
+
+    def execute_job(
+        self,
+        *,
+        manifest: SandboxJobManifest,
+        capture_path: Path,
+        data_dir: Path,
+    ) -> ValidatedSandboxOutput:
+        import time
+
+        if manifest.protocol_version != SPOOL_PROTOCOL_VERSION:
+            raise SandboxSecurityError(
+                f"Unsupported spool protocol_version: {manifest.protocol_version}"
+            )
+
+        spool_in = data_dir / "spool" / "in"
+        spool_out = data_dir / "spool" / "out"
+
+        if self.require_heartbeat and not is_supervisor_alive(
+            spool_out, max_age_seconds=self.heartbeat_max_age_seconds
+        ):
+            raise SandboxUnavailableError(
+                "Static packet-sandbox supervisor heartbeat missing or stale."
+            )
+
+        stage_spool_input(capture_path=capture_path, manifest=manifest, spool_in_dir=spool_in)
+
+        sb_uuid = uuid.UUID(manifest.sandbox_job_id)
+        status_path = spool_out / manifest.sandbox_job_id / "status.json"
+        deadline = time.monotonic() + manifest.timeout_seconds + self.timeout_grace_seconds
+
+        while time.monotonic() < deadline:
+            if status_path.is_file() and not status_path.is_symlink():
+                return validate_sandbox_output(
+                    spool_out_dir=spool_out,
+                    sandbox_job_id=sb_uuid,
+                    expected_input_sha256=manifest.input_sha256,
+                    max_output_bytes=manifest.max_output_bytes,
+                    max_line_bytes=manifest.max_line_bytes,
+                    max_records=manifest.max_records,
+                )
+            time.sleep(self.poll_interval_seconds)
+
+        raise SandboxUnavailableError(
+            f"Static packet-sandbox did not complete job {manifest.sandbox_job_id} within deadline."
+        )
