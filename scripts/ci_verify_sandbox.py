@@ -217,7 +217,7 @@ def feed_pipeline(
             writer.write_record(rec)
         published = writer.finalize()
         out["parquet_rows"] = published.row_count
-        out["parquet_sha256"] = published.parquet_sha256
+        out["parquet_sha256"] = published.sha256
         out["feature_profile"] = profile.value
         summary = get_flow_summary(data_dir, ingestion_id, profile)
         out["duckdb_total_flows"] = summary.data.get("total_flows", 0)
