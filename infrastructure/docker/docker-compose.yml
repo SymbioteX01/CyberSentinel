@@ -99,6 +99,7 @@ services:
       CS_DATA_DIR: /data
       DUCKDB_MEMORY_LIMIT: ${DUCKDB_MEMORY_LIMIT:-512MB}
       ML_N_JOBS: ${ML_N_JOBS:-2}
+      CS_SANDBOX_MODE: ${CS_SANDBOX_MODE:-disabled}
     depends_on:
       postgres:
         condition: service_healthy
@@ -127,7 +128,8 @@ services:
       context: ../..
       dockerfile: network/sandbox/Dockerfile
     container_name: cs-packet-sandbox
-    restart: "no"
+    command: ["--daemon", "--poll-seconds", "1.0"]
+    restart: unless-stopped
     # Strictly isolated offline container — ZERO network access, ZERO docker.sock
     network_mode: none
     read_only: true

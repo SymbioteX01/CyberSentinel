@@ -43,6 +43,9 @@ class Settings(BaseSettings):
     cs_max_line_bytes: int = 1_048_576
     cs_max_records_per_batch: int = 50_000
     cs_sandbox_timeout_seconds: int = 120
+    cs_sandbox_mode: Literal["disabled", "spool"] = "disabled"
+    cs_sandbox_poll_seconds: float = 0.25
+    cs_sandbox_heartbeat_max_age_seconds: float = 30.0
 
     duckdb_memory_limit: str = "512MB"
     ml_n_jobs: int = 2

@@ -1,0 +1,146 @@
+name: End-to-End Static Spool Bridge Verification
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "backend/app/worker/**"
+      - "backend/app/services/sandbox_protocol.py"
+      - "backend/app/core/config.py"
+      - "network/sandbox/**"
+      - "infrastructure/docker/docker-compose.yml"
+      - "scripts/ci_verify_e2e_bridge.py"
+      - ".github/workflows/e2e-spool-bridge.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-spool-bridge-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  e2e-static-spool-bridge:
+    name: E2E PG16 + Worker + Static Sandbox Daemon
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    services:
+      postgres:
+        image: postgres:16.16-alpine
+        env:
+          POSTGRES_DB: cs_e2e
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ${{ format('{0}-{1}', github.run_id, github.run_attempt) }}
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d cs_e2e"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=12
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies
+        run: |
+          pip install --no-cache-dir -e ./packages/cybersentinel_core
+          pip install --no-cache-dir fastapi python-multipart httpx pydantic pydantic-settings sqlalchemy alembic "psycopg[binary]" argon2-cffi pyjwt structlog pyarrow duckdb pyyaml
+
+      - name: Provision least-privilege PostgreSQL 16 roles
+        run: |
+          set -eu
+          MIG_PW="$(openssl rand -hex 24)"
+          APP_PW="$(openssl rand -hex 24)"
+          echo "::add-mask::${MIG_PW}"
+          echo "::add-mask::${APP_PW}"
+          echo "CS_MIG_PW=${MIG_PW}" >> "$GITHUB_ENV"
+          echo "CS_APP_PW=${APP_PW}" >> "$GITHUB_ENV"
+          PGPASSWORD="${{ format('{0}-{1}', github.run_id, github.run_attempt) }}" \
+            psql -h 127.0.0.1 -p 5432 -U postgres -d cs_e2e -v ON_ERROR_STOP=1 <<SQL
+            CREATE ROLE cs_migrator LOGIN PASSWORD '${MIG_PW}' NOSUPERUSER NOCREATEDB NOCREATEROLE;
+            CREATE ROLE cs_app LOGIN PASSWORD '${APP_PW}' NOSUPERUSER NOCREATEDB NOCREATEROLE;
+            REVOKE ALL ON DATABASE cs_e2e FROM PUBLIC;
+            GRANT CONNECT ON DATABASE cs_e2e TO cs_migrator, cs_app;
+            REVOKE ALL ON SCHEMA public FROM PUBLIC;
+            GRANT USAGE, CREATE ON SCHEMA public TO cs_migrator;
+            GRANT USAGE ON SCHEMA public TO cs_app;
+            ALTER DEFAULT PRIVILEGES FOR ROLE cs_migrator IN SCHEMA public
+              GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO cs_app;
+            ALTER DEFAULT PRIVILEGES FOR ROLE cs_migrator IN SCHEMA public
+              GRANT USAGE, SELECT ON SEQUENCES TO cs_app;
+          SQL
+
+      - name: Build static packet-sandbox image
+        run: |
+          docker build \
+            -f network/sandbox/Dockerfile \
+            --build-arg ZEEK_PACKAGE=zeek-9.0 \
+            --build-arg ZEEK_PKG_VERSION=9.0.2-0 \
+            --build-arg ZEEK_VERSION=9.0.2 \
+            --build-arg SURICATA_PKG_VERSION=1:7.0.10-1~bpo12+1 \
+            --build-arg SURICATA_VERSION=7.0.10 \
+            -t cybersentinel-packet-sandbox:e2e \
+            .
+
+      - name: Run full E2E bridge verification (PG16 + FastAPI + Worker + Static Daemon)
+        env:
+          PYTHONPATH: backend:packages/cybersentinel_core/src
+        run: |
+          set -eu
+          export DATABASE_MIGRATOR_URL="postgresql+psycopg://cs_migrator:${CS_MIG_PW}@127.0.0.1:5432/cs_e2e"
+          export DATABASE_URL="postgresql+psycopg://cs_app:${CS_APP_PW}@127.0.0.1:5432/cs_e2e"
+          DATA_DIR=/tmp/cs-e2e-data
+          mkdir -p "${DATA_DIR}/spool/in" "${DATA_DIR}/spool/out"
+          chmod 0755 "${DATA_DIR}/spool/in"
+          sudo chown "10001:$(id -g)" "${DATA_DIR}/spool/out"
+          sudo chmod 0750 "${DATA_DIR}/spool/out"
+
+          # Start static sibling packet-sandbox daemon (ZERO network, ZERO docker.sock)
+          docker run -d --name cs-e2e-sandbox \
+            --network none \
+            --read-only \
+            --cap-drop ALL \
+            --security-opt no-new-privileges:true \
+            --user 10001:10001 \
+            --memory 768m \
+            --cpus 1.0 \
+            --pids-limit 128 \
+            --tmpfs /tmp:size=128m,noexec,nosuid,nodev \
+            -v "${DATA_DIR}/spool/in:/spool/in:ro" \
+            -v "${DATA_DIR}/spool/out:/spool/out:rw" \
+            cybersentinel-packet-sandbox:e2e \
+            --daemon --poll-seconds 0.5
+
+          # Wait briefly for supervisor heartbeat
+          for i in $(seq 1 20); do
+            if [ -f "${DATA_DIR}/spool/out/.supervisor_heartbeat.json" ]; then
+              break
+            fi
+            sleep 0.5
+          done
+
+          # Run real Alembic migrations + real API + real worker + StaticSpoolSandboxClient
+          python scripts/ci_verify_e2e_bridge.py \
+            --data-dir "${DATA_DIR}" \
+            --out-dir artifacts \
+            --container cs-e2e-sandbox
+
+      - name: Cleanup static sandbox container
+        if: always()
+        run: docker rm -f cs-e2e-sandbox || true
+
+      - name: Upload non-sensitive E2E bridge report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-spool-bridge-report
+          path: artifacts/
+          retention-days: 14
