@@ -98,9 +98,15 @@ jobs:
         env:
           PYTHONPATH: backend:packages/cybersentinel_core/src
         run: |
+          mkdir -p /tmp/cs-spool/in /tmp/cs-spool/out
+          chmod 0755 /tmp/cs-spool/in
+          sudo chown "10001:$(id -g)" /tmp/cs-spool/out
+          sudo chmod 0750 /tmp/cs-spool/out
           python scripts/ci_verify_sandbox.py \
             --image cybersentinel-packet-sandbox:ci \
-            --out-dir artifacts
+            --out-dir artifacts \
+            --spool-in /tmp/cs-spool/in \
+            --spool-out /tmp/cs-spool/out
 
       - name: Upload non-sensitive verification report artifact
         if: always()

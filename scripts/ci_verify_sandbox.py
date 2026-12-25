@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import struct
 import subprocess
 import tempfile
@@ -229,6 +228,8 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--image", required=True)
     parser.add_argument("--out-dir", required=True)
+    parser.add_argument("--spool-in", required=False)
+    parser.add_argument("--spool-out", required=False)
     args = parser.parse_args()
 
     out_dir = Path(args.out_dir).resolve()
@@ -237,13 +238,12 @@ def main() -> None:
 
     with tempfile.TemporaryDirectory(prefix="cs_ci_sb_") as tmp_s:
         tmp = Path(tmp_s)
-        spool_in = tmp / "in"
-        spool_out = tmp / "out"
+        spool_in = Path(args.spool_in).resolve() if args.spool_in else (tmp / "in")
+        spool_out = Path(args.spool_out).resolve() if args.spool_out else (tmp / "out")
         data_dir = tmp / "data"
-        spool_in.mkdir()
-        spool_out.mkdir()
+        spool_in.mkdir(parents=True, exist_ok=True)
+        spool_out.mkdir(parents=True, exist_ok=True)
         data_dir.mkdir()
-        os.chmod(spool_out, 0o777)  # allow UID 10001 inside container to write
 
         pcap_name = "synthetic.pcap"
         pcap_sha = build_synthetic_pcap(spool_in / pcap_name)

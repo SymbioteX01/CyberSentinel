@@ -20,7 +20,7 @@ ARG ZEEK_VERSION="9.0.2"
 ARG ZEEK_OBS_KEY_FPR="F9FA0223B56B116C363737EF5DA57BDD6DD785CA"
 
 ENV DEBIAN_FRONTEND=noninteractive \
-    PATH="/opt/zeek/bin:/usr/local/bin:/usr/bin:/bin" \
+    PATH="/opt/zeek/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
     CS_ZEEK_VERSION=${ZEEK_VERSION} \
     CS_ZEEK_PKG_VERSION=${ZEEK_PKG_VERSION} \
     CS_SURICATA_VERSION=${SURICATA_VERSION} \
