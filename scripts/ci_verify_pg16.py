@@ -242,25 +242,21 @@ def main() -> None:
 
     # D. cs_app UPDATE/DELETE restrictions on audit_logs & incident_notes
     immutability: dict[str, bool] = {}
+    checks = (
+        ("audit_logs_DELETE_denied", text("DELETE FROM audit_logs")),
+        ("audit_logs_UPDATE_denied", text("UPDATE audit_logs SET action = 'x'")),
+        ("incident_notes_DELETE_denied", text("DELETE FROM incident_notes")),
+        ("incident_notes_UPDATE_denied", text("UPDATE incident_notes SET note_markdown = 'x'")),
+    )
     with app_session() as db:
-        for tbl in ("audit_logs", "incident_notes"):
-            for op in ("DELETE", "UPDATE"):
-                stmt = (
-                    f"DELETE FROM {tbl}"
-                    if op == "DELETE"
-                    else (
-                        "UPDATE audit_logs SET action = 'x'"
-                        if tbl == "audit_logs"
-                        else "UPDATE incident_notes SET note_markdown = 'x'"
-                    )
-                )
-                try:
-                    db.execute(text(stmt))
-                    db.commit()
-                    raise AssertionError(f"cs_app performed {op} on {tbl}!")
-                except ProgrammingError:
-                    db.rollback()
-                    immutability[f"{tbl}_{op}_denied"] = True
+        for label, stmt in checks:
+            try:
+                db.execute(stmt)
+                db.commit()
+                raise AssertionError(f"cs_app bypassed immutability check: {label}!")
+            except ProgrammingError:
+                db.rollback()
+                immutability[label] = True
 
     mig_eng.dispose()
     app_eng.dispose()

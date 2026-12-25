@@ -54,7 +54,7 @@ jobs:
       - name: Install Python dependencies
         run: |
           pip install --no-cache-dir -e ./packages/cybersentinel_core
-          pip install --no-cache-dir -e "./backend[dev]"
+          pip install --no-cache-dir fastapi pydantic pydantic-settings sqlalchemy alembic "psycopg[binary]" argon2-cffi pyjwt structlog pyarrow duckdb
 
       - name: Provision least-privilege cs_migrator and cs_app roles
         run: |
