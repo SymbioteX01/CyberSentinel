@@ -358,3 +358,111 @@ def test_worker_pcap_pipeline_with_stub_sandbox_client(tmp_path: Path):
             pass
     engine.dispose()
     get_settings.cache_clear()
+
+
+def test_sandbox_dockerfile_reproducibility_and_security_invariants():
+    dockerfile = (REPO_ROOT / "network" / "sandbox" / "Dockerfile").read_text(encoding="utf-8")
+    # Pinned Suricata from bookworm-backports (1:6.0.10-1 does not exist in bookworm main)
+    assert "bookworm-backports" in dockerfile
+    assert 'SURICATA_PKG_VERSION="1:7.0.10-1~bpo12+1"' in dockerfile
+    assert 'SURICATA_VERSION="7.0.10"' in dockerfile
+    # Signed OBS HTTPS keyring for Zeek (no deprecated apt-key)
+    assert "https://download.opensuse.org/repositories/security:zeek/Debian_12/Release.key" in dockerfile
+    assert "signed-by=/etc/apt/keyrings/security_zeek.gpg" in dockerfile
+    active = "\n".join(
+        ln for ln in dockerfile.splitlines() if not ln.lstrip().startswith("#")
+    )
+    assert "apt-key" not in active
+    assert 'ZEEK_PACKAGE="zeek-9.0"' in dockerfile
+    assert 'ZEEK_PKG_VERSION="9.0.2-0"' in dockerfile
+    assert 'ZEEK_VERSION="9.0.2"' in dockerfile
+    assert 'ZEEK_OBS_KEY_FPR="F9FA0223B56B116C363737EF5DA57BDD6DD785CA"' in dockerfile
+    assert 'test -n "${ZEEK_PKG_VERSION}"' in dockerfile
+    assert 'grep -Fxq "${ZEEK_OBS_KEY_FPR}"' in dockerfile
+    assert '"${ZEEK_PACKAGE}=${ZEEK_PKG_VERSION}"' in dockerfile
+    assert "apt-get purge -y --auto-remove curl gnupg" in dockerfile
+    # PATH & build-time verification hooks
+    assert "/opt/zeek/bin" in dockerfile
+    assert 'grep -Fq "version ${ZEEK_VERSION}"' in dockerfile
+    assert 'grep -Fq "version ${SURICATA_VERSION}"' in dockerfile
+    assert "py_compile /app/supervisor.py" in dockerfile
+    # Non-root runtime user & fixed entrypoint
+    assert "USER 10001:10001" in dockerfile
+    assert 'ENTRYPOINT ["/app/entrypoint.sh"]' in dockerfile
+
+
+def test_supervisor_fail_closed_on_missing_binaries_and_bad_hash(tmp_path: Path, monkeypatch):
+    import hashlib
+
+    spec = importlib.util.spec_from_file_location(
+        "cs_supervisor_test", REPO_ROOT / "network" / "sandbox" / "supervisor.py"
+    )
+    assert spec and spec.loader
+    sup = importlib.util.module_from_spec(spec)
+    sys.modules["cs_supervisor_test"] = sup
+    spec.loader.exec_module(sup)
+
+    spool_in = tmp_path / "in"
+    spool_out = tmp_path / "out"
+    spool_in.mkdir()
+    spool_out.mkdir()
+    rules = tmp_path / "local-mvp.rules"
+    rules.write_text("# stub\n", encoding="utf-8")
+
+    # 1. Invalid UUID rejected fail-closed
+    assert sup.execute_sandbox_job("not-a-uuid", spool_in=spool_in, spool_out=spool_out) == 2
+
+    # 2. Valid capture + SHA-256 mismatch rejected fail-closed
+    jid = str(uuid.uuid4())
+    pcap_bytes = _classic_pcap(packets=1)
+    pcap_path = spool_in / "cap.pcap"
+    pcap_path.write_bytes(pcap_bytes)
+    good_sha = hashlib.sha256(pcap_bytes).hexdigest()
+
+    (spool_in / f"{jid}.manifest.json").write_text(
+        json.dumps(
+            {
+                "sandbox_job_id": jid,
+                "engine_mode": "ZEEK",
+                "input_filename": "cap.pcap",
+                "input_sha256": "0" * 64,
+                "ruleset_version": "local-mvp-v1.0.0",
+            }
+        ),
+        encoding="utf-8",
+    )
+    rc_bad = sup.execute_sandbox_job(jid, spool_in=spool_in, spool_out=spool_out)
+    assert rc_bad == 3
+    status_bad = json.loads((spool_out / jid / "status.json").read_text(encoding="utf-8"))
+    assert status_bad["status"] == "failed"
+    assert status_bad["failure_reason"] == "input_sha256_mismatch"
+
+    # 3. Missing zeek & suricata binaries fail-closed with exit code 127
+    monkeypatch.setattr(sup, "_detect_version", lambda _cmd: None)
+    for mode, expected_reason in (
+        ("ZEEK", "zeek_binary_unavailable"),
+        ("SURICATA", "suricata_binary_unavailable"),
+    ):
+        jid_m = str(uuid.uuid4())
+        (spool_in / f"{jid_m}.manifest.json").write_text(
+            json.dumps(
+                {
+                    "sandbox_job_id": jid_m,
+                    "engine_mode": mode,
+                    "input_filename": "cap.pcap",
+                    "input_sha256": good_sha,
+                    "ruleset_version": "local-mvp-v1.0.0",
+                }
+            ),
+            encoding="utf-8",
+        )
+        rc = sup.execute_sandbox_job(
+            jid_m,
+            spool_in=spool_in,
+            spool_out=spool_out,
+            suricata_rules=rules,
+        )
+        assert rc == 127
+        status = json.loads((spool_out / jid_m / "status.json").read_text(encoding="utf-8"))
+        assert status["status"] == "failed"
+        assert status["failure_reason"] == expected_reason

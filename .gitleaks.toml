@@ -1,0 +1,18 @@
+title = "CyberSentinel Edge Gitleaks Configuration"
+
+[extend]
+useDefault = true
+
+# Narrowly allowlist ONLY the public openSUSE Build Service PGP signing-key
+# fingerprint for security:zeek/Debian_12 (verified public key metadata, NOT a secret).
+[allowlist]
+description = "Public OBS security:zeek/Debian_12 PGP signing-key fingerprint (ZEEK_OBS_KEY_FPR)"
+condition = "AND"
+paths = [
+  '''^network/sandbox/Dockerfile$''',
+  '''^backend/tests/test_pcap_and_sandbox\.py$''',
+]
+regexTarget = "secret"
+regexes = [
+  '''^F9FA0223B56B116C363737EF5DA57BDD6DD785CA$''',
+]
