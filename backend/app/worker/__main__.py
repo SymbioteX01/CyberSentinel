@@ -10,6 +10,7 @@ import time
 
 from app.core.config import get_settings
 from app.core.db import get_session_factory
+from app.services.sandbox_protocol import StaticSpoolSandboxClient, UnavailableSandboxClient
 from app.worker.processor import process_one_job
 
 logger = logging.getLogger("cybersentinel.worker")
@@ -31,6 +32,16 @@ def main() -> None:
     worker_id = f"{socket.gethostname()}-{os.getpid()}"
     poll_seconds = float(os.getenv("CS_WORKER_POLL_SECONDS", "2.0"))
     session_factory = get_session_factory()
+    if settings.cs_sandbox_mode == "spool":
+        sandbox_client = StaticSpoolSandboxClient(
+            poll_interval_seconds=settings.cs_sandbox_poll_seconds,
+            heartbeat_max_age_seconds=settings.cs_sandbox_heartbeat_max_age_seconds,
+            require_heartbeat=True,
+        )
+        logger.info("Sandbox client: StaticSpoolSandboxClient (spool_v1, zero docker.sock)")
+    else:
+        sandbox_client = UnavailableSandboxClient()
+        logger.info("Sandbox client: UnavailableSandboxClient (fail-closed; set CS_SANDBOX_MODE=spool)")
     logger.info("Starting CyberSentinel worker %s (profile=%s)", worker_id, settings.cs_profile)
 
     while not _STOP:
@@ -41,6 +52,8 @@ def main() -> None:
             max_line_bytes=settings.cs_max_line_bytes,
             max_uncompressed_bytes=settings.cs_max_uncompressed_bytes,
             max_records_per_batch=settings.cs_max_records_per_batch,
+            sandbox_timeout_seconds=settings.cs_sandbox_timeout_seconds,
+            sandbox_client=sandbox_client,
         )
         if outcome is None:
             time.sleep(poll_seconds)
