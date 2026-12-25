@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Query, Request, Response, status
@@ -68,6 +69,17 @@ def _as_utc(dt: datetime) -> datetime:
     return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
 
 
+def _safe_client_ip(request: Request) -> str | None:
+    """Return canonical IP string for PostgreSQL INET column, or None if invalid."""
+    raw = request.client.host if request.client else None
+    if not raw:
+        return None
+    try:
+        return str(ipaddress.ip_address(raw))
+    except ValueError:
+        return None
+
+
 @router.post("/auth/login", response_model=TokenResponse)
 def login(
     payload: LoginRequest,
@@ -131,7 +143,7 @@ def login(
             user_id=user.id,
             token_hash=refresh_hash,
             expires_at=now + timedelta(days=settings.jwt_refresh_token_expire_days),
-            client_ip=request.client.host if request.client else None,
+            client_ip=_safe_client_ip(request),
             user_agent=(request.headers.get("user-agent") or "")[:512] or None,
         )
     )
@@ -214,7 +226,7 @@ def refresh_session(
             user_id=user.id,
             token_hash=new_hash,
             expires_at=now + timedelta(days=settings.jwt_refresh_token_expire_days),
-            client_ip=request.client.host if request.client else None,
+            client_ip=_safe_client_ip(request),
             user_agent=(request.headers.get("user-agent") or "")[:512] or None,
         )
     )
