@@ -33,7 +33,16 @@ ENGINE_CONFIG_VERSION = "v1.0.0"
 RULESET_VERSION = "local-mvp-v1.0.0"
 
 ALLOWED_ZEEK_LOGS: frozenset[str] = frozenset(
-    {"conn.log", "dns.log", "http.log", "ssl.log", "files.log", "notice.log", "weird.log"}
+    {
+        "conn.log",
+        "dns.log",
+        "http.log",
+        "ssl.log",
+        "files.log",
+        "notice.log",
+        "weird.log",
+        "packet_filter.log",
+    }
 )
 ALLOWED_SURICATA_FILES: frozenset[str] = frozenset({"eve.json"})
 
