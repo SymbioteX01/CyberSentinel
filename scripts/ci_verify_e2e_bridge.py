@@ -17,7 +17,7 @@ from app.core.db import get_session_factory
 from app.core.security import hash_password
 from app.main import create_app
 from app.models.entities import User
-from app.services.sandbox_protocol import HEARTBEAT_FILENAME, StaticSpoolSandboxClient
+from app.services.sandbox_protocol import StaticSpoolSandboxClient
 from app.worker.processor import process_one_job
 from fastapi.testclient import TestClient
 
@@ -200,12 +200,14 @@ def main() -> None:
             "eligible_flows": summary["data"]["eligible_flows"],
         }
 
-    # 5. Stop daemon & remove heartbeat -> prove fail-closed when sandbox is unavailable
+    # 5. Stop daemon & let heartbeat expire naturally -> prove fail-closed when sandbox is down
     subprocess.run(["docker", "stop", args.container], check=True, capture_output=True)
-    hb = data_dir / "spool" / "out" / HEARTBEAT_FILENAME
-    if hb.exists():
-        hb.unlink()
-    time.sleep(0.2)
+    time.sleep(2.0)
+    stale_client = StaticSpoolSandboxClient(
+        poll_interval_seconds=0.25,
+        heartbeat_max_age_seconds=1.0,
+        require_heartbeat=True,
+    )
 
     down_bytes = _build_pcap_bytes(49999)
     up_d = client.post(
@@ -220,7 +222,7 @@ def main() -> None:
         session_factory,
         worker_id="e2e-ci-worker",
         data_dir=data_dir,
-        sandbox_client=spool_client,
+        sandbox_client=stale_client,
     )
     meta_d = client.get(f"/api/v1/ingestion/uploads/{down_id}", headers=hdr).json()
     assert out_d is not None and out_d.status != "COMPLETED"
