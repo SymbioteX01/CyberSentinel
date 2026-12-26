@@ -62,3 +62,32 @@ Before finalizing `cybersentinel_core` code, **every feature must be verified ag
 - **Implementation (`backend/app/ml/dataset_prep.py`):** Offline preparation supports `ton_iot`, `unsw_nb15`, `cicids2017_clean`, and `cnes_parquet` CSV/Parquet files mapped deterministically onto the versioned CNES v1 contracts (`cnes_v1_minimal`, `cnes_v1_unidir`, `cnes_v1_rich_pcap`).
 - **Data Integrity & Limitations:** Missing required values or non-finite numbers are rejected explicitly (never silently zero-filled); exact duplicate flow fingerprints (`row_fingerprint`) are removed and reported alongside source file SHA-256 hashes and rejected/transformed counts in versioned preparation manifests.
 - **Public Dataset Availability Note:** Public benchmark datasets are not bundled in Git or downloaded automatically. All dataset ingestion, leakage-check, training, calibration, and serialization behaviors in D1 CI are verified against deterministic offline test fixtures rather than fabricated public benchmark metrics. Full cross-dataset benchmark runs require provisioning licensed local copies under `.gitignore`d paths.
+
+
+---
+
+## Public Benchmark Readiness & Verification Protocol (Audit Section 5)
+
+Public benchmark CSV/Parquet files remain excluded from Git and are not automatically downloaded. Operators provisioning offline benchmark evaluation on an isolated host must follow this protocol:
+
+1. **Canonical Sources & Licences:**
+   - **TON_IoT Network CSV (`ton_iot`):** Published by UNSW Canberra Cyber (2020), licence **CC BY 4.0** (UNSW Canberra TON_IoT repository / IEEE DataPort). Target profile: `cnes_v1_minimal` or `cnes_v1_unidir`.
+   - **UNSW-NB15 Full CSV Partitions (`unsw_nb15`):** Published by UNSW Canberra Cyber (2015), Academic / Research use (UNSW Canberra Research). Use the 4 full CSV partitions (`UNSW-NB15_1..4.csv`) rather than the pre-split training/testing CSVs to avoid official split distribution shift. Target profile: `cnes_v1_minimal`.
+   - **Cleaned CICIDS2017 (`cicids2017_clean`):** Originated by UNB Canadian Institute for Cybersecurity (2017) with **DistriNet (KU Leuven) cleaned labels/flows** (Engelen et al., 2021), Academic / Research use. Do **not** use uncleaned raw CICIDS2017 CSVs without DistriNet fixes due to broken TCP teardowns, >300k duplicates, `Inf`/`NaN` cells, and port/label defects. Target profile: `cnes_v1_rich_pcap` (or `cnes_v1_minimal` for cross-dataset transfer).
+2. **Download & Integrity Verification:**
+   - Download archives manually onto `ml/datasets/raw/<dataset>/` (`.gitignored`).
+   - Record raw SHA-256 checksums (`sha256sum`) and run chunked preparation (`python -m app.ml.dataset_prep` or `python -m app.ml.trainer --dataset-key <key> --source <files>`) which automatically writes raw file hashes, accepted/rejected row counts, duplicate counts, and Parquet SHA-256 into `*.manifest.json`.
+3. **Leakage Mitigation & Splitting Strategy:**
+   - Exact feature vectors are deduplicated via `row_fingerprint`; shortcut attributes (`src_ip`, `dst_ip`, `src_port`, `dst_port`, `sttl`/`dttl`, raw timestamps) are excluded before training.
+   - Always prefer `--split-strategy temporal_group --embargo-minutes 15` (with fallback `group` when datasets omit reliable timestamps across capture partitions) so zero duplicate flows, capture groups, or embargo-window flows cross `train` / `val` / `calib` / `test`.
+4. **Reproducible Benchmark Command & Governance Gate:**
+   ```bash
+   python -m app.ml.trainer \
+     --dataset-key ton_iot \
+     --source ml/datasets/raw/ton_iot/Train_Test_Network.csv \
+     --split-strategy temporal_group \
+     --embargo-minutes 15 \
+     --seed 42 \
+     --n-jobs 2
+   ```
+   Synthetic fixtures verify code plumbing only and must keep `approval_status='experimental'`; only models evaluated against verified benchmark splits and registered with `ModelEvaluation` records may be marked `validated` and explicitly approved by an administrator.

@@ -95,3 +95,9 @@ Each run emits machine-readable JSON evaluation reports (precision, recall, F1, 
 ### Scope Boundaries
 - **D1:** Feature contracts, dataset prep, leakage-resistant splits, CPU baselines, safe artifact verification, real Parquet inference, and authenticated `/api/v1/detections` + `/api/v1/models` APIs.
 - **Deferred:** D2 SHAP explanations (`xai_explanations`), D3 episode correlation (`episodes`), and D4 `PROBABILISTIC_FORECAST` escalation (`escalation_scores`).
+
+### D1.1 Post-Merge Reliability Audit Findings & Hardening (`fix/d1-reliability-audit`)
+- **Governance State Transition Enforcement:** `approve_model()` now restricts promotion strictly to `validated` models (rejecting `experimental`, `deprecated`, and `revoked` models) and uses PostgreSQL `FOR UPDATE` locking to serialize active-model replacement. Models trained on synthetic test fixtures must remain `experimental`.
+- **Mid-Inference Governance Check:** `run_inference_for_job()` re-verifies `approval_status == 'approved'`, `is_active == True`, and matching `artifact_sha256` with `FOR UPDATE` immediately prior to transaction commit, aborting with `409 model_state_changed_during_inference` and zero persisted detections if a model changes state mid-run.
+- **Artifact & Schema Hardening:** `resolve_safe_artifact_path()` rejects symlinks on `models_root` and parent `<model_name>` directories (`resolve_safe_artifact_path`); `verify_and_load_model_runtime()` requires non-empty top-level `feature_schema_version`, `feature_profile`, and `feature_names` matching the DB row and preprocessor; `FittedPreprocessor` asserts `clf.classes_ == [0, 1]`, checks finite values, and parses string booleans consistently.
+- **Adapter & Taxonomy Fixes:** `normalize_attack_label()` explicitly handles `"0.0"` (`BENIGN`), `"1.0"` (`OTHER_ATTACK`), and `"backdoors"` while returning `None` on unrecognized label tokens; `cicids2017_clean` flag counts normalize accurately even when count `== 1`.
