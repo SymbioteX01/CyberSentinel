@@ -15,7 +15,14 @@ import uuid
 from pathlib import Path
 
 from app.main import create_app
-from app.models.entities import IngestionJob, User
+from app.models.entities import (
+    Dataset,
+    Detection,
+    FlaggedEvent,
+    IngestionJob,
+    MLModel,
+    User,
+)
 from app.services.audit import verify_audit_chain, write_audit_event
 from app.services.job_queue import claim_next_job, enqueue_job
 from sqlalchemy import create_engine, inspect, text
@@ -99,11 +106,11 @@ def main() -> None:
     cur0 = _run_alembic(["current"], env)
     assert cur0.returncode == 0, f"alembic current failed: {cur0.stderr}"
 
-    # 2. Fresh upgrade head (0001 -> 0002 -> 0003 -> 0004 -> 0005)
+    # 2. Fresh upgrade head (0001 -> ... -> 0006)
     up1 = _run_alembic(["upgrade", "head"], env)
     assert up1.returncode == 0, f"alembic upgrade head failed: {up1.stderr}"
     cur1 = _run_alembic(["current"], env)
-    assert "0005_incident_management" in cur1.stdout
+    assert "0006_ml_detection_foundation" in cur1.stdout
 
     mig_eng = create_engine(mig_url, future=True)
     with mig_eng.connect() as conn:
@@ -123,6 +130,14 @@ def main() -> None:
     snap1 = _snapshot_schema(mig_eng)
     assert len(snap1) == 22, f"Expected 22 tables, got {len(snap1)}"
     assert "incident_evidence_links" in snap1
+    ml_cols = {c[0] for c in snap1["ml_models"]["columns"]}
+    assert {"approval_status", "feature_schema_version", "approved_by", "approved_at"} <= ml_cols
+    assert any(c[0] == "ck_ml_models_approval_status" for c in snap1["ml_models"]["checks"])
+    det_uqs = {u[0] for u in snap1["detections"]["unique"]}
+    assert "uq_detections_event_model" in det_uqs
+    assert any(c[0] == "ck_detections_processing_status" for c in snap1["detections"]["checks"])
+    fe_uqs = {u[0] for u in snap1["flagged_events"]["unique"]}
+    assert "uq_flagged_events_ingestion_ref" in fe_uqs
     ij = snap1["ingestion_jobs"]
     ij_cols = [c[0] for c in ij["columns"]]
     assert len(ij_cols) == 38, f"Expected 38 ingestion_jobs columns, got {len(ij_cols)}"
@@ -259,6 +274,107 @@ def main() -> None:
                 db.rollback()
                 immutability[label] = True
 
+    # E. D1 PostgreSQL 16 detection constraints, concurrent duplicate prevention, and rollback
+    from datetime import UTC, datetime
+
+    with app_session() as db:
+        ds = Dataset(
+            name=f"pg16_ds_{uuid.uuid4().hex[:8]}",
+            source_name="PG16 Test",
+            license_type="MIT",
+            extractor_tool="zeek_json",
+            manifest_sha256="b" * 64,
+            row_count=10,
+            feature_profile="cnes_v1_minimal",
+            split_policy="temporal_group",
+            embargo_minutes=15,
+        )
+        db.add(ds)
+        db.flush()
+
+        ml_mod = MLModel(
+            name="pg16_rf",
+            task_type="classifier",
+            algorithm="random_forest",
+            version="1.0.0",
+            feature_profile="cnes_v1_minimal",
+            feature_schema_version="cnes_v1",
+            feature_names_json=[],
+            preprocessing_config_json={},
+            artifact_uri="pg16_rf/1.0.0/model_artifact.json",
+            artifact_sha256="c" * 64,
+            approval_status="approved",
+            is_active=True,
+            training_dataset_id=ds.id,
+        )
+        db.add(ml_mod)
+        fe_row = FlaggedEvent(
+            ingestion_id=queued_ids[0],
+            source_record_ref="pg16:0",
+            ts_start_utc=datetime.now(UTC),
+            src_ip="10.0.0.5",
+            dst_ip="10.0.0.10",
+            protocol="tcp",
+            feature_profile="cnes_v1_minimal",
+            missing_features=[],
+            feature_summary={"duration_ms": 10.0},
+            protocol_meta={},
+        )
+        db.add(fe_row)
+        db.commit()
+        fe_id = fe_row.id
+        mod_id = ml_mod.id
+        job0_id = queued_ids[0]
+
+    def _ins_det(i: int) -> str:
+        with app_session() as db:
+            try:
+                db.add(
+                    Detection(
+                        ingestion_id=job0_id,
+                        event_id=fe_id,
+                        model_id=mod_id,
+                        model_version="1.0.0",
+                        feature_profile="cnes_v1_minimal",
+                        evidence_tier="ML_SUSPICIOUS_CLASSIFICATION",
+                        predicted_label="SUSPICIOUS",
+                        raw_score=0.91,
+                        calibrated_confidence=0.88,
+                        processing_status="completed",
+                        provenance_json={"attempt": i},
+                    )
+                )
+                db.commit()
+                return "WIN"
+            except IntegrityError:
+                db.rollback()
+                return "DUP"
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        det_conc = sorted(pool.map(_ins_det, range(4)))
+    assert det_conc.count("WIN") == 1 and det_conc.count("DUP") == 3
+
+    # Invalid approval status rejected by PostgreSQL CHECK constraint
+    with app_session() as db:
+        try:
+            db.add(
+                MLModel(
+                    name="bad_status",
+                    task_type="classifier",
+                    algorithm="logistic_regression",
+                    version="1.0.0",
+                    feature_profile="cnes_v1_minimal",
+                    artifact_uri="bad/1.0.0/model_artifact.json",
+                    artifact_sha256="d" * 64,
+                    approval_status="untrusted_state",
+                    training_dataset_id=ds.id,
+                )
+            )
+            db.commit()
+            raise AssertionError("Expected IntegrityError for invalid approval_status")
+        except IntegrityError:
+            db.rollback()
+
     mig_eng.dispose()
     app_eng.dispose()
 
@@ -279,6 +395,7 @@ def main() -> None:
         "audit_chain_broken_id": broken_id,
         "cs_app_grants": grants,
         "cs_app_immutability": immutability,
+        "ml_detection_duplicate_prevention": det_conc,
     }
     (out_dir / "pg16_verification_report.json").write_text(
         json.dumps(report, indent=2), encoding="utf-8"

@@ -7,6 +7,8 @@ on:
       - "backend/alembic.ini"
       - "backend/alembic/**"
       - "backend/app/models/**"
+      - "backend/app/ml/**"
+      - "backend/app/api/**"
       - "backend/app/core/db.py"
       - "backend/app/services/job_queue.py"
       - "backend/app/services/audit.py"
@@ -54,7 +56,7 @@ jobs:
       - name: Install Python dependencies
         run: |
           pip install --no-cache-dir -e ./packages/cybersentinel_core
-          pip install --no-cache-dir fastapi python-multipart pydantic pydantic-settings sqlalchemy alembic "psycopg[binary]" argon2-cffi pyjwt structlog pyarrow duckdb
+          pip install --no-cache-dir fastapi python-multipart pydantic pydantic-settings sqlalchemy alembic "psycopg[binary]" argon2-cffi pyjwt structlog pyarrow duckdb numpy pandas scikit-learn
 
       - name: Provision least-privilege cs_migrator and cs_app roles
         run: |

@@ -5,15 +5,23 @@ import math
 import pytest
 
 from cybersentinel_core import (
+    FEATURE_SCHEMA_VERSION,
+    AttackTaxonomy,
     EvidenceTier,
+    FeatureCompatibilityError,
     FeatureProfile,
+    ModelApprovalStatus,
     compute_safe_rate,
     evaluate_feature_readiness,
+    extract_model_feature_row,
+    get_profile_feature_contract,
+    normalize_attack_label,
     sanitize_csv_cell,
     sanitize_display_filename,
     sanitize_html_text,
     select_best_profile,
     truncate_untrusted_telemetry,
+    validate_contract_compatibility,
 )
 
 
@@ -152,3 +160,103 @@ def test_truncate_untrusted_telemetry_bounds_and_strips_controls():
     out = truncate_untrusted_telemetry(s, max_len=20)
     assert len(out) == 20
     assert "\x00" not in out
+
+
+def test_model_feature_contract_and_compatibility_validation():
+    contract = get_profile_feature_contract(FeatureProfile.MINIMAL)
+    assert contract.schema_version == FEATURE_SCHEMA_VERSION
+    assert len(contract.feature_names) == 14
+    assert "protocol" in contract.categorical_encoding
+
+    validate_contract_compatibility(
+        expected_schema_version=FEATURE_SCHEMA_VERSION,
+        expected_profile=FeatureProfile.MINIMAL,
+        expected_feature_names=contract.feature_names,
+        actual_schema_version=FEATURE_SCHEMA_VERSION,
+        actual_profile=FeatureProfile.MINIMAL,
+        actual_feature_names=contract.feature_names,
+    )
+
+    with pytest.raises(FeatureCompatibilityError) as err_ver:
+        validate_contract_compatibility(
+            expected_schema_version="cnes_v0",
+            expected_profile=FeatureProfile.MINIMAL,
+            expected_feature_names=contract.feature_names,
+        )
+    assert err_ver.value.reason == "schema_version_mismatch"
+
+    with pytest.raises(FeatureCompatibilityError) as err_prof:
+        validate_contract_compatibility(
+            expected_schema_version=FEATURE_SCHEMA_VERSION,
+            expected_profile=FeatureProfile.MINIMAL,
+            expected_feature_names=contract.feature_names,
+            actual_profile=FeatureProfile.RICH_PCAP,
+        )
+    assert err_prof.value.reason == "feature_profile_mismatch"
+
+    with pytest.raises(FeatureCompatibilityError) as err_ord:
+        validate_contract_compatibility(
+            expected_schema_version=FEATURE_SCHEMA_VERSION,
+            expected_profile=FeatureProfile.MINIMAL,
+            expected_feature_names=reversed(contract.feature_names),
+        )
+    assert err_ord.value.reason == "feature_order_mismatch"
+
+
+def test_extract_model_feature_row_rejects_missing_bad_types_and_leakage():
+    contract = get_profile_feature_contract(FeatureProfile.MINIMAL)
+    valid = _minimal_valid_event()
+
+    extracted, reason, _meta = extract_model_feature_row(valid, contract)
+    assert reason is None
+    assert extracted is not None
+    assert extracted["protocol"] == "tcp"
+
+    # Unseen category maps safely to __unknown__
+    unseen_cat = dict(valid)
+    unseen_cat["protocol"] = "sctp"
+    extracted_u, reason_u, _ = extract_model_feature_row(unseen_cat, contract)
+    assert reason_u is None
+    assert extracted_u is not None
+    assert extracted_u["protocol"] == "__unknown__"
+
+    # Boolean where numeric is expected must be rejected explicitly
+    bad_type = dict(valid)
+    bad_type["duration_ms"] = True
+    _, reason_t, meta_t = extract_model_feature_row(bad_type, contract)
+    assert reason_t == "invalid_or_non_finite_features"
+    assert "duration_ms" in meta_t["invalid_features"]
+
+    # Leakage identifier or label inside model input is rejected
+    with_leak = dict(valid)
+    with_leak["src_ip"] = "192.168.1.10"
+    _, reason_l, _ = extract_model_feature_row(with_leak, contract)
+    assert reason_l == "leakage_fields_in_model_input"
+
+    with_label = dict(valid)
+    with_label["label"] = "BENIGN"
+    _, reason_lbl, _ = extract_model_feature_row(with_label, contract)
+    assert reason_lbl == "label_fields_in_model_input"
+
+    # Explicit optional feature allowed cleanly
+    opt_contract = get_profile_feature_contract(
+        FeatureProfile.MINIMAL, optional_features=("bwd_mean_pkt_len",)
+    )
+    opt_missing = dict(valid)
+    opt_missing["bwd_mean_pkt_len"] = None
+    ext_opt, reason_opt, meta_opt = extract_model_feature_row(opt_missing, opt_contract)
+    assert reason_opt is None
+    assert ext_opt is not None
+    assert ext_opt["bwd_mean_pkt_len"] is None
+    assert meta_opt["missing_optional"] == ["bwd_mean_pkt_len"]
+
+
+def test_attack_taxonomy_normalization_and_approval_enum():
+    assert normalize_attack_label("BENIGN") == AttackTaxonomy.BENIGN
+    assert normalize_attack_label("Normal") == AttackTaxonomy.BENIGN
+    assert normalize_attack_label("DDoS") == AttackTaxonomy.DOS_DDOS
+    assert normalize_attack_label("PortScan") == AttackTaxonomy.RECONNAISSANCE
+    assert normalize_attack_label("SSH-Patator") == AttackTaxonomy.BRUTE_FORCE
+    assert normalize_attack_label("ransomware") == AttackTaxonomy.BACKDOOR_MALWARE
+    assert normalize_attack_label(None) is None
+    assert ModelApprovalStatus.APPROVED.value == "approved"

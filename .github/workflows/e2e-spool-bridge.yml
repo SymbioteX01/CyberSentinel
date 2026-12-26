@@ -52,7 +52,7 @@ jobs:
       - name: Install Python dependencies
         run: |
           pip install --no-cache-dir -e ./packages/cybersentinel_core
-          pip install --no-cache-dir fastapi python-multipart httpx pydantic pydantic-settings sqlalchemy alembic "psycopg[binary]" argon2-cffi pyjwt structlog pyarrow duckdb pyyaml
+          pip install --no-cache-dir fastapi python-multipart httpx pydantic pydantic-settings sqlalchemy alembic "psycopg[binary]" argon2-cffi pyjwt structlog pyarrow duckdb pyyaml numpy pandas scikit-learn
 
       - name: Provision least-privilege PostgreSQL 16 roles
         run: |
