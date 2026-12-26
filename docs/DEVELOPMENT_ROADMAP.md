@@ -75,3 +75,18 @@
 | **#14** | P6 | Implement causal sliding-window state builder & Markov/logistic short-horizon escalation scorer | P2 | #10, #12 |
 | **#15** | P7 | Complete 5 MVP SOC screens, human-approval workflow & sanitized JSON/HTML/Markdown dossier exports | P2 | #6, #13, #14 |
 | **#16** | P8 | Run Semgrep/Trivy/Gitleaks audits, RAM profiling (`lean` vs `standard`) & offline SIH 2027 demo verification | P2 | #9, #15 |
+
+---
+
+## 3. Issue D1 Implementation Status & Stage Boundaries
+
+**Implemented in Issue D1 (`feat/ml-detection-foundation`):**
+- Versioned CNES v1 feature contracts (`cnes_v1_minimal`, `cnes_v1_unidir`, `cnes_v1_rich_pcap`), explicit missing-data handling (no silent zero-fill), and schema/profile compatibility enforcement in `packages/cybersentinel_core`.
+- Reproducible dataset preparation (`ton_iot`, `unsw_nb15`, `cicids2017_clean`, `cnes_parquet`), leakage-resistant temporal/embargo and group-aware 4-way splits (`train` / `val` / `calib` / `test`), and automated leakage audits (`backend/app/ml/dataset_prep.py`, `backend/app/ml/splitting.py`).
+- CPU-first baseline models (`logistic_regression`, `random_forest`, and benign-only `isolation_forest`, `n_jobs <= 2`), pure-NumPy runtime inference serialized in SHA-256-verified `cs_ml_json_v1` JSON artifacts (`backend/app/ml/models_runtime.py`, `backend/app/ml/serialization.py`, zero `pickle`/`joblib`), reproducible CLI trainer (`python -m app.ml.trainer`), and evaluation reports (`backend/app/ml/evaluation.py`).
+- Transactional Parquet inference service with DB idempotency (`uq_detections_event_model`, `uq_flagged_events_ingestion_ref`), model governance lifecycle (`experimental` -> `validated` -> `approved` + rollback), authenticated `/api/v1/detections` and `/api/v1/models` endpoints, and Alembic migration `0006_ml_detection_foundation`.
+
+**Deferred to Subsequent Milestones (Interfaces Preserved):**
+- **D2:** Async bounded SHAP explainability worker populating `xai_explanations` (D1 records feature schema, raw/pre-processed input values, probabilities/anomaly scores, and provenance in `detections.provenance_json` without fabricating SHAP attributions).
+- **D3:** Episode correlation, institutional allowlist suppression, alert deduplication, and automatic incident grouping in `episodes`.
+- **D4:** Short-horizon causal window escalation forecasting (`PROBABILISTIC_FORECAST`) in `escalation_scores`.

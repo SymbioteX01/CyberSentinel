@@ -161,22 +161,20 @@ CyberSentinel/
 ├── backend/
 │   ├── alembic/               # Standard SQLAlchemy/Alembic migrations (no partitions)
 │   ├── app/
-│   │   ├── api/               # FastAPI /api/v1 routers (Auth, Ingestion, Triage, Traffic, Incidents, Admin)
+│   │   ├── api/               # FastAPI /api/v1 routers (Auth, Ingestion, Analytics, Incidents, Detections, Models, Audit)
 │   │   ├── core/              # Config, security, rate-limit, advisory-locked audit logger, DuckDB helper
-│   │   ├── models/            # SQLAlchemy 2.0 ORM models (21 normalized tables)
+│   │   ├── ml/                # D1 dataset prep, leakage-safe splitting, CPU training, evaluation, cs_ml_json_v1 serialization & inference
+│   │   ├── models/            # SQLAlchemy 2.0 ORM models (22 normalized tables; Alembic 0001..0006)
 │   │   ├── schemas/           # Pydantic v2 DTOs
 │   │   ├── worker/            # PG SKIP LOCKED async job consumer & packet-sandbox spool client
-│   │   └── services/          # Correlation, inference, async SHAP, escalation, threat intel, dossiers
+│   │   └── services/          # Normalizer, Parquet writer, DuckDB analytics, audit, response actions (D2 SHAP/D3/D4 future)
 │   └── tests/
 ├── frontend/
 │   ├── src/                   # React + TS + Tailwind + TanStack Query + Zod (5 MVP views)
 │   └── tests/                 # Vitest + Playwright
 ├── ml/
-│   ├── datasets/              # SHA-256 manifests ONLY (raw data .gitignored)
-│   ├── training/              # Baseline LR/RF/XGB/IF + Markov hazard scripts (CPU-only)
-│   ├── evaluation/            # Temporal/embargo/cross-dataset/calibration benchmarks
-│   ├── experiments/           # Local JSON/Parquet run manifests (no MLflow server)
-│   └── models/                # SHA-256-verified XGBoost JSON / sklearn artifacts + model cards
+│   ├── datasets/              # SHA-256 manifests & prepared artifacts (.gitignored raw/prepared outputs)
+│   └── models/                # SHA-256-verified cs_ml_json_v1 artifacts + model cards (non-executable JSON; binaries .gitignored)
 ├── network/
 │   ├── zeek/                  # Zeek offline policy scripts
 │   ├── suricata/              # Suricata offline config & local rule bundle
