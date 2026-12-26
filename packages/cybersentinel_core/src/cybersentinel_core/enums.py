@@ -54,3 +54,27 @@ class AlertStatus(StrEnum):
 class CorroborationStatus(StrEnum):
     CORROBORATED = "corroborated"
     CONTEXT_ONLY = "context_only"
+
+
+class AttackTaxonomy(StrEnum):
+    """Normalized attack taxonomy shared across TON_IoT, UNSW-NB15, and CICIDS2017."""
+
+    BENIGN = "BENIGN"
+    RECONNAISSANCE = "RECONNAISSANCE"
+    DOS_DDOS = "DOS_DDOS"
+    BRUTE_FORCE = "BRUTE_FORCE"
+    EXPLOIT_WEB = "EXPLOIT_WEB"
+    BOTNET_C2 = "BOTNET_C2"
+    EXFILTRATION = "EXFILTRATION"
+    BACKDOOR_MALWARE = "BACKDOOR_MALWARE"
+    OTHER_ATTACK = "OTHER_ATTACK"
+
+
+class ModelApprovalStatus(StrEnum):
+    """Controlled governance lifecycle states for ML models."""
+
+    EXPERIMENTAL = "experimental"
+    VALIDATED = "validated"
+    APPROVED = "approved"
+    DEPRECATED = "deprecated"
+    REVOKED = "revoked"
