@@ -410,6 +410,7 @@ def extract_model_feature_row(
 
 _EXACT_LABEL_MAP: dict[str, AttackTaxonomy] = {
     "0": AttackTaxonomy.BENIGN,
+    "0.0": AttackTaxonomy.BENIGN,
     "normal": AttackTaxonomy.BENIGN,
     "benign": AttackTaxonomy.BENIGN,
     "background": AttackTaxonomy.BENIGN,
@@ -436,6 +437,7 @@ _EXACT_LABEL_MAP: dict[str, AttackTaxonomy] = {
     "sql injection": AttackTaxonomy.EXPLOIT_WEB,
     "exploits": AttackTaxonomy.EXPLOIT_WEB,
     "exploit_web": AttackTaxonomy.EXPLOIT_WEB,
+    "web attack": AttackTaxonomy.EXPLOIT_WEB,
     "heartbleed": AttackTaxonomy.EXPLOIT_WEB,
     "bot": AttackTaxonomy.BOTNET_C2,
     "botnet": AttackTaxonomy.BOTNET_C2,
@@ -443,6 +445,7 @@ _EXACT_LABEL_MAP: dict[str, AttackTaxonomy] = {
     "infiltration": AttackTaxonomy.EXFILTRATION,
     "exfiltration": AttackTaxonomy.EXFILTRATION,
     "backdoor": AttackTaxonomy.BACKDOOR_MALWARE,
+    "backdoors": AttackTaxonomy.BACKDOOR_MALWARE,
     "ransomware": AttackTaxonomy.BACKDOOR_MALWARE,
     "worms": AttackTaxonomy.BACKDOOR_MALWARE,
     "shellcode": AttackTaxonomy.BACKDOOR_MALWARE,
@@ -453,6 +456,7 @@ _EXACT_LABEL_MAP: dict[str, AttackTaxonomy] = {
     "other_attack": AttackTaxonomy.OTHER_ATTACK,
     "attack": AttackTaxonomy.OTHER_ATTACK,
     "1": AttackTaxonomy.OTHER_ATTACK,
+    "1.0": AttackTaxonomy.OTHER_ATTACK,
 }
 
 
@@ -463,14 +467,20 @@ def normalize_attack_label(raw_label: Any) -> AttackTaxonomy | None:
     if isinstance(raw_label, bool):
         return AttackTaxonomy.OTHER_ATTACK if raw_label else AttackTaxonomy.BENIGN
     s = str(raw_label).strip().lower()
-    if not s:
+    if not s or s in {"nan", "none", "null", "na", "-", "unknown"}:
         return None
     s_norm = " ".join(s.replace("\ufffd", "-").split())
     if s_norm in _EXACT_LABEL_MAP:
         return _EXACT_LABEL_MAP[s_norm]
     if "benign" in s_norm or s_norm == "normal":
         return AttackTaxonomy.BENIGN
-    if "ddos" in s_norm or "dos " in s_norm or "slowloris" in s_norm or "hulk" in s_norm:
+    if (
+        "ddos" in s_norm
+        or "dos " in s_norm
+        or s_norm.startswith(("dos-", "dos_"))
+        or "slowloris" in s_norm
+        or "hulk" in s_norm
+    ):
         return AttackTaxonomy.DOS_DDOS
     if "portscan" in s_norm or "recon" in s_norm or "scan" in s_norm:
         return AttackTaxonomy.RECONNAISSANCE
@@ -484,4 +494,4 @@ def normalize_attack_label(raw_label: Any) -> AttackTaxonomy | None:
         return AttackTaxonomy.EXFILTRATION
     if "backdoor" in s_norm or "ransom" in s_norm or "malware" in s_norm or "worm" in s_norm:
         return AttackTaxonomy.BACKDOOR_MALWARE
-    return AttackTaxonomy.OTHER_ATTACK
+    return None
