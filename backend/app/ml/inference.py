@@ -423,6 +423,33 @@ def run_inference_for_job(
                 if not any_flagged:
                     benign_flows += 1
 
+        # Re-verify model governance state immediately before commit so concurrent
+        # deactivation/revocation/rollback aborts cleanly with zero partial writes.
+        pending_ids = [rec.id for rec, _ in pending_models]
+        expected_sha_by_id = {rec.id: rec.artifact_sha256 for rec, _ in pending_models}
+        verify_stmt = (
+            select(MLModel)
+            .where(MLModel.id.in_(pending_ids))
+            .execution_options(populate_existing=True)
+        )
+        if db.get_bind().dialect.name == "postgresql":
+            verify_stmt = verify_stmt.with_for_update()
+        fresh_models = {m.id: m for m in db.execute(verify_stmt).scalars().all()}
+        for pid, exp_sha in expected_sha_by_id.items():
+            fresh = fresh_models.get(pid)
+            if (
+                fresh is None
+                or fresh.approval_status != ModelApprovalStatus.APPROVED.value
+                or not fresh.is_active
+                or fresh.artifact_sha256 != exp_sha
+            ):
+                raise InferencePreconditionError(
+                    409,
+                    "model_state_changed_during_inference",
+                    "A model used for inference was deactivated, revoked, or modified mid-run; "
+                    "transaction rolled back with zero persisted detections",
+                )
+
         db.commit()
     except Exception:
         db.rollback()
