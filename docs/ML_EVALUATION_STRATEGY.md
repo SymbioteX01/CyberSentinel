@@ -94,7 +94,8 @@ Each run emits machine-readable JSON evaluation reports (precision, recall, F1, 
 
 ### Scope Boundaries
 - **D1:** Feature contracts, dataset prep, leakage-resistant splits, CPU baselines, safe artifact verification, real Parquet inference, and authenticated `/api/v1/detections` + `/api/v1/models` APIs.
-- **Deferred:** D2 SHAP explanations (`xai_explanations`), D3 episode correlation (`episodes`), and D4 `PROBABILISTIC_FORECAST` escalation (`escalation_scores`).
+- **D2:** Deterministic pure-NumPy/Python Linear SHAP & Lundberg Algorithm 1 TreeSHAP over `cs_ml_json_v1` artifacts, versioned `xai_v1` persistence (`0007_xai_explanations_d2`), explicit OOD & calibration space disclosures, and authenticated `/api/v1/explanations/*` APIs.
+- **Deferred:** D3 episode correlation (`episodes`) and D4 `PROBABILISTIC_FORECAST` escalation (`escalation_scores`).
 
 ### D1.1 Post-Merge Reliability Audit Findings & Hardening (`fix/d1-reliability-audit`)
 - **Governance State Transition Enforcement:** `approve_model()` now restricts promotion strictly to `validated` models (rejecting `experimental`, `deprecated`, and `revoked` models) and uses PostgreSQL `FOR UPDATE` locking to serialize active-model replacement. Models trained on synthetic test fixtures must remain `experimental`.

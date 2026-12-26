@@ -161,13 +161,13 @@ CyberSentinel/
 ├── backend/
 │   ├── alembic/               # Standard SQLAlchemy/Alembic migrations (no partitions)
 │   ├── app/
-│   │   ├── api/               # FastAPI /api/v1 routers (Auth, Ingestion, Analytics, Incidents, Detections, Models, Audit)
+│   │   ├── api/               # FastAPI /api/v1 routers (Auth, Ingestion, Analytics, Incidents, Detections, Explanations, Models)
 │   │   ├── core/              # Config, security, rate-limit, advisory-locked audit logger, DuckDB helper
-│   │   ├── ml/                # D1 dataset prep, leakage-safe splitting, CPU training, evaluation, cs_ml_json_v1 serialization & inference
-│   │   ├── models/            # SQLAlchemy 2.0 ORM models (22 normalized tables; Alembic 0001..0006)
+│   │   ├── ml/                # D1/D2 dataset prep, splitting, CPU training, cs_ml_json_v1 runtime, inference & exact SHAP
+│   │   ├── models/            # SQLAlchemy 2.0 ORM models (22 normalized tables; Alembic 0001..0007)
 │   │   ├── schemas/           # Pydantic v2 DTOs
 │   │   ├── worker/            # PG SKIP LOCKED async job consumer & packet-sandbox spool client
-│   │   └── services/          # Normalizer, Parquet writer, DuckDB analytics, audit, response actions (D2 SHAP/D3/D4 future)
+│   │   └── services/          # Normalizer, Parquet writer, DuckDB analytics, audit, response actions (D3/D4 future)
 │   └── tests/
 ├── frontend/
 │   ├── src/                   # React + TS + Tailwind + TanStack Query + Zod (5 MVP views)

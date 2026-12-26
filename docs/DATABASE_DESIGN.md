@@ -103,7 +103,7 @@ users ──< refresh_tokens
 
 ## 5. Alembic Migration Sequence & Operational Notes
 
-### Migration Chain (`0001 → 0006`)
+### Migration Chain (`0001 → 0007`)
 | Revision | Down Revision | Responsibility |
 | :--- | :--- | :--- |
 | `0001_initial_schema` | `<base>` | Frozen explicit DDL creating the original **21 tables**, PKs, FKs, indexes, and PostgreSQL `REVOKE UPDATE, DELETE` grants on `audit_logs` / `incident_notes` for `cs_app`. `ingestion_jobs` has only its initial 17 columns (non-unique `ix_ingestion_jobs_file_sha256`). Does **not** call `Base.metadata.create_all()`. |
@@ -112,6 +112,7 @@ users ──< refresh_tokens
 | `0004_packet_sandbox_metadata` | `0003_ingestion_job_queue` | Adds 13 packet-sandbox provenance columns (`capture_format`, `processing_engine`, `engine_version`, `engine_configuration_version`, `ruleset_version`, `sandbox_job_id`, `sandbox_started_at`, `sandbox_completed_at`, `sandbox_exit_code`, `sandbox_failure_reason`, `output_manifest_sha256`, `zeek_output_sha256`, `suricata_output_sha256`) and `ix_ingestion_jobs_sandbox_job_id`. |
 | `0005_incident_management` | `0004_packet_sandbox_metadata` | Adds `incident_evidence_links` (table #22, FK `ingestion_jobs.id ON DELETE RESTRICT`, `UNIQUE(incident_id, ingestion_job_id)`), adds `created_by`/`created_at`/`expires_at` to `response_recommendations`, extends `ck_response_rec_status` with `cancelled`/`expired`, adds `ck_incidents_status` and `ck_incidents_severity`, and reaffirms `REVOKE UPDATE, DELETE` on `audit_logs` and `incident_notes` for `cs_app`. |
 | `0006_ml_detection_foundation` | `0005_incident_management` | Preserves all **22 tables** while adding ML contract, approval, and provenance columns/constraints for D1: `uq_flagged_events_ingestion_ref` on `flagged_events(ingestion_id, source_record_ref)`; `ml_models` columns (`feature_schema_version`, `feature_names_json`, `preprocessing_config_json`, `approval_status`, `approved_by`, `approved_at`) + `ck_ml_models_approval_status` + `ix_ml_models_active_profile`; and `detections` columns (`ingestion_id`, `model_version`, `feature_profile`, `anomaly_score`, `processing_status`, `provenance_json`) + `uq_detections_event_model` + `ck_detections_processing_status`. |
+| `0007_xai_explanations_d2` | `0006_ml_detection_foundation` | Extends `xai_explanations` (preserving all **22 tables**) with versioned D2 SHAP fields (`ingestion_id`, `model_id`, `model_version`, `model_artifact_sha256`, `feature_schema_version`, `feature_profile`, `explanation_schema_version`, `explanation_method`, `explanation_version`, `output_space`, `model_output`, `feature_values_json`, `limitations_json`, `provenance_json`, `explanation_status`), indexes (`ix_xai_explanations_ingestion_id`, `ix_xai_explanations_computed_at`), and PostgreSQL check constraints (`ck_xai_explainer_type`, `ck_xai_explanation_status`, `ck_xai_output_space`). |
 
 ### Standard Commands
 - **Upgrade fresh DB:** `alembic upgrade head` (using `DATABASE_MIGRATOR_URL` as `cs_migrator`).

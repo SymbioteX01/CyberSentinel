@@ -86,7 +86,11 @@
 - CPU-first baseline models (`logistic_regression`, `random_forest`, and benign-only `isolation_forest`, `n_jobs <= 2`), pure-NumPy runtime inference serialized in SHA-256-verified `cs_ml_json_v1` JSON artifacts (`backend/app/ml/models_runtime.py`, `backend/app/ml/serialization.py`, zero `pickle`/`joblib`), reproducible CLI trainer (`python -m app.ml.trainer`), and evaluation reports (`backend/app/ml/evaluation.py`).
 - Transactional Parquet inference service with DB idempotency (`uq_detections_event_model`, `uq_flagged_events_ingestion_ref`), model governance lifecycle (`experimental` -> `validated` -> `approved` + rollback), authenticated `/api/v1/detections` and `/api/v1/models` endpoints, and Alembic migration `0006_ml_detection_foundation`.
 
+**Implemented in Issue D2 (`feat/d2-explainable-ai`):**
+- Pure-NumPy / Python exact Linear SHAP (`shap_linear` in `raw_log_odds`) for Logistic Regression and Lundberg et al. Algorithm 1 path-dependent TreeSHAP (`shap_tree` in `raw_probability`) for Random Forest (`backend/app/ml/explainer.py`) directly on SHA-256-verified `cs_ml_json_v1` artifacts without `pickle`, `joblib`, or `shap`/`numba` dependencies.
+- Backward-compatible `cs_ml_json_v1` additions (`training_background_mean` for LR; `weighted_n_node_samples` for RF trees) with explicit approximation disclosures when explaining legacy D1 artifacts.
+- Versioned explanation schema (`xai_v1`) persisted in `xai_explanations` via Alembic migration `0007_xai_explanations_d2`, pre-validated directly from `FlaggedEvent.feature_summary` (zero full-Parquet reload), with `/api/v1/explanations/*` endpoints, RBAC/ownership guards, idempotent concurrency, and OOD warning status.
+
 **Deferred to Subsequent Milestones (Interfaces Preserved):**
-- **D2:** Async bounded SHAP explainability worker populating `xai_explanations` (D1 records feature schema, raw/pre-processed input values, probabilities/anomaly scores, and provenance in `detections.provenance_json` without fabricating SHAP attributions).
 - **D3:** Episode correlation, institutional allowlist suppression, alert deduplication, and automatic incident grouping in `episodes`.
 - **D4:** Short-horizon causal window escalation forecasting (`PROBABILISTIC_FORECAST`) in `escalation_scores`.
