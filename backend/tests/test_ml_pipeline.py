@@ -391,3 +391,198 @@ def test_artifact_security_blocks_traversal_tampering_mismatch_and_unapproved(tm
     with pytest.raises(ArtifactSecurityError) as exc_miss:
         verify_and_load_model_runtime(models_root=models_root, model_record=approved_rec)
     assert exc_miss.value.code == "artifact_missing"
+
+
+def test_audit_numerical_parity_and_governance_hardening(tmp_path: Path):
+    import hashlib
+    import json
+    import os
+
+    from sklearn.ensemble import IsolationForest, RandomForestClassifier
+    from sklearn.linear_model import LogisticRegression
+
+    csv_path = tmp_path / "cnes.csv"
+    _write_synthetic_cnes_csv(csv_path, n_groups=8)
+    prep = prepare_dataset(
+        dataset_key="cnes_parquet", source_paths=[csv_path], output_dir=tmp_path / "prep"
+    )
+    df = pd.read_parquet(prep.parquet_path)
+    contract = get_profile_feature_contract(FeatureProfile.MINIMAL)
+    split_res = split_dataset_leakage_safe(
+        df, SplitConfig(strategy="group"), feature_columns=contract.feature_names
+    )
+    pre = FittedPreprocessor.fit(split_res.train, contract)
+
+    X_tr = pre.transform_dataframe(split_res.train)
+    X_te = pre.transform_dataframe(split_res.test)
+    y_tr = (split_res.train["normalized_label"] != "BENIGN").to_numpy(dtype=np.int64)
+
+    # 1. Numerical parity: PureNumpyModelRuntime vs sklearn reference
+    lr_art = train_logistic_regression_artifact(split_res.train, split_res.calib, pre)
+    lr_rt = PureNumpyModelRuntime(lr_art)
+    sk_lr = LogisticRegression(
+        C=1.0, class_weight="balanced", max_iter=1000, solver="lbfgs", random_state=42
+    ).fit(X_tr, y_tr)
+    rt_lr_raw, rt_lr_cal = lr_rt.predict_probs_dataframe(split_res.test)
+    assert float(np.max(np.abs(rt_lr_raw - sk_lr.predict_proba(X_te)[:, 1]))) < 1e-5
+    test_dicts = [
+        {c: r[c] for c in contract.feature_names}
+        for r in split_res.test.to_dict(orient="records")
+    ]
+    batch_lr = np.array([p.calibrated_confidence for p in lr_rt.predict_batch(test_dicts)])
+    assert float(np.max(np.abs(rt_lr_cal - batch_lr))) == 0.0
+
+    rf_art = train_random_forest_artifact(
+        split_res.train, split_res.calib, pre, n_estimators=30, max_depth=8, n_jobs=2
+    )
+    rf_rt = PureNumpyModelRuntime(rf_art)
+    sk_rf = RandomForestClassifier(
+        n_estimators=30,
+        max_depth=8,
+        min_samples_leaf=2,
+        class_weight="balanced_subsample",
+        n_jobs=2,
+        random_state=42,
+    ).fit(X_tr, y_tr)
+    rt_rf_raw, _ = rf_rt.predict_probs_dataframe(split_res.test)
+    assert float(np.max(np.abs(rt_rf_raw - sk_rf.predict_proba(X_te)[:, 1]))) < 1e-12
+
+    ben_tr = split_res.train[split_res.train["normalized_label"] == "BENIGN"]
+    X_ben = pre.transform_dataframe(ben_tr)
+    if_art = train_isolation_forest_artifact(
+        split_res.train, split_res.calib, pre, n_estimators=40, contamination=0.02, n_jobs=2
+    )
+    if_rt = PureNumpyModelRuntime(if_art)
+    sk_if = IsolationForest(
+        n_estimators=40,
+        contamination=0.02,
+        max_samples=min(256, len(ben_tr)),
+        n_jobs=2,
+        random_state=42,
+    ).fit(X_ben)
+    rt_if_anom, _ = if_rt.predict_probs_dataframe(split_res.test)
+    assert float(np.max(np.abs(rt_if_anom - (-sk_if.decision_function(X_te))))) < 1e-12
+
+    # 2. All non-approved / inactive states MUST be rejected for production inference
+    models_root = tmp_path / "models"
+    uri, sha, _ = save_model_artifact(
+        models_root=models_root,
+        artifact=lr_art,
+        model_card={"feature_profile": "cnes_v1_minimal", "feature_names": list(contract.feature_names)},
+    )
+    for bad_status, bad_active, expected_code in (
+        (ModelApprovalStatus.EXPERIMENTAL.value, True, "model_not_approved"),
+        (ModelApprovalStatus.VALIDATED.value, True, "model_not_approved"),
+        (ModelApprovalStatus.DEPRECATED.value, True, "model_not_approved"),
+        (ModelApprovalStatus.REVOKED.value, True, "model_not_approved"),
+        (ModelApprovalStatus.APPROVED.value, False, "model_not_active"),
+    ):
+        rec = MLModel(
+            name=lr_art["name"],
+            task_type="classifier",
+            algorithm="logistic_regression",
+            version=lr_art["version"],
+            feature_profile="cnes_v1_minimal",
+            feature_schema_version="cnes_v1",
+            feature_names_json=list(contract.feature_names),
+            preprocessing_config_json={},
+            artifact_uri=uri,
+            artifact_sha256=sha,
+            approval_status=bad_status,
+            is_active=bad_active,
+        )
+        with pytest.raises(ArtifactSecurityError) as exc_state:
+            verify_and_load_model_runtime(models_root=models_root, model_record=rec)
+        assert exc_state.value.code == expected_code
+
+    # 3. Missing/tampered payload schema metadata must fail closed even with matching SHA
+    art_path = resolve_safe_artifact_path(models_root, uri)
+    tampered = json.loads(art_path.read_text(encoding="utf-8"))
+    tampered.pop("feature_schema_version", None)
+    art_path.write_text(json.dumps(tampered), encoding="utf-8")
+    tampered_sha = hashlib.sha256(art_path.read_bytes()).hexdigest()
+    tampered_rec = MLModel(
+        name=lr_art["name"],
+        task_type="classifier",
+        algorithm="logistic_regression",
+        version=lr_art["version"],
+        feature_profile="cnes_v1_minimal",
+        feature_schema_version="cnes_v1",
+        feature_names_json=list(contract.feature_names),
+        preprocessing_config_json={},
+        artifact_uri=uri,
+        artifact_sha256=tampered_sha,
+        approval_status=ModelApprovalStatus.APPROVED.value,
+        is_active=True,
+    )
+    with pytest.raises(ArtifactSecurityError) as exc_schema:
+        verify_and_load_model_runtime(models_root=models_root, model_record=tampered_rec)
+    assert exc_schema.value.code == "schema_version_missing"
+
+    # 4. Parent-directory symlink inside models_root rejected if OS allows symlinks
+    link_dir = models_root / "symlink_alias"
+    target_dir = models_root / lr_art["name"]
+    try:
+        os.symlink(target_dir, link_dir, target_is_directory=True)
+    except OSError:
+        pass
+    else:
+        with pytest.raises(ArtifactSecurityError) as exc_sym:
+            resolve_safe_artifact_path(models_root, f"symlink_alias/{lr_art['version']}/model_artifact.json")
+        assert exc_sym.value.code == "symlink_forbidden"
+
+    # 5. CICIDS clean syn flag count == 1 normalizes by total packets cleanly (no >1.0 bug)
+    cic_csv = tmp_path / "cicids_clean.csv"
+    with open(cic_csv, "w", encoding="utf-8", newline="") as fh:
+        w = csv.DictWriter(
+            fh,
+            fieldnames=[
+                "Flow Duration",
+                "Total Fwd Packets",
+                "Total Backward Packets",
+                "Total Length of Fwd Packets",
+                "Total Length of Bwd Packets",
+                "Protocol",
+                "Flow IAT Mean",
+                "Flow IAT Std",
+                "Flow IAT Max",
+                "Fwd Packet Length Std",
+                "Bwd Packet Length Std",
+                "SYN Flag Count",
+                "ACK Flag Count",
+                "RST Flag Count",
+                "FIN Flag Count",
+                "PSH Flag Count",
+                "Label",
+            ],
+        )
+        w.writeheader()
+        w.writerow(
+            {
+                "Flow Duration": "100000",
+                "Total Fwd Packets": "10",
+                "Total Backward Packets": "10",
+                "Total Length of Fwd Packets": "1000",
+                "Total Length of Bwd Packets": "1000",
+                "Protocol": "6",
+                "Flow IAT Mean": "5000",
+                "Flow IAT Std": "1000",
+                "Flow IAT Max": "9000",
+                "Fwd Packet Length Std": "25.0",
+                "Bwd Packet Length Std": "25.0",
+                "SYN Flag Count": "1",
+                "ACK Flag Count": "18",
+                "RST Flag Count": "0",
+                "FIN Flag Count": "1",
+                "PSH Flag Count": "2",
+                "Label": "0.0",
+            }
+        )
+    cic_prep = prepare_dataset(
+        dataset_key="cicids2017_clean",
+        source_paths=[cic_csv],
+        output_dir=tmp_path / "cic_out",
+    )
+    cic_df = pd.read_parquet(cic_prep.parquet_path)
+    assert cic_df.iloc[0]["normalized_label"] == "BENIGN"
+    assert abs(float(cic_df.iloc[0]["syn_flag_ratio"]) - 0.05) < 1e-6
