@@ -457,6 +457,7 @@ def main() -> None:
                     recall=1.0,
                     macro_f1=1.0,
                     fpr=0.0,
+                    run_manifest_uri="runs/pg16_verify/evaluation_report.json",
                 )
             )
             db.commit()
