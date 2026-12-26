@@ -130,9 +130,11 @@ CICFlowMeter, Argus, and Zeek apply different TCP termination rules and active/i
 4. **Calibrated Detection Models:**
    - Supervised classifier (Logistic Regression / Random Forest / XGBoost JSON artifact) → `ML_SUSPICIOUS_CLASSIFICATION` with calibrated probability.
    - Unsupervised Isolation Forest (benign-only baseline) → `ANOMALY_REQUIRES_INVESTIGATION` (never labeled a confirmed attack).
-5. **Host-Window Episode Correlation (Noise Control):**
-   - Aggregates flow-level detections into `(entity_ip, window, attack_family)` `episodes`.
-   - Applies institutional allowlists (DNS resolvers, update mirrors, authorized lab scanners) and configurable per-hour alert budgets before generating analyst `alerts`.
+5. **Deterministic Episode Correlation & Alert Deduplication (D3 Implemented):**
+   - `backend/app/ml/correlation.py` (`d3_corr_v1`) consumes bounded batches (`<= 500` rows, excluding `ood_abstained`/`rejected_incompatible`) of uncorrelated `Detection` rows and groups them via SHA-256 `correlation_key` over `(owner_id, src_ip, dst_ip, protocol, dst_port_or_wildcard, category_key)` within configurable `window_seconds` and `max_gap_seconds`.
+   - Deduplicates multi-model predictions on the same `FlaggedEvent` (`is_duplicate_event=True`, incrementing `detection_count`/`duplicate_event_count` without inflating `flow_count`).
+   - Enforces lifecycle `open -> active -> quiescent -> closed` (auto-reopen from `quiescent -> active`; admin-only `closed -> open` with mandatory reason), keeps `max_detection_confidence`, `correlation_strength`, `severity`, and `incident_confirmed` strictly separate, and exposes authenticated `/api/v1/episodes/*` APIs (`POST /correlate`, `GET`, `GET /{id}`, `GET /{id}/detections`, `GET /{id}/timeline`, `POST /{id}/status`, `POST /{id}/promote-incident`).
+   - **False-Merge & False-Split Disclosure:** Missing IPs (`0.0.0.0` sentinel) isolate per event (`missing_src:<event_id>`); protocol/endpoint/tenant mismatches never merge; slow attacks spaced beyond `max_gap_seconds` or `window_seconds`, or rotating ephemeral destination ports under `match_dst_port=True`, split across episodes. No Redis/Kafka/autonomous containment is added; institutional allowlists/alert-budget throttling remain future hardening.
 6. **Asynchronous Bounded SHAP:** Runs `TreeExplainer`/`LinearExplainer` on flagged episodes / top-$K$ representative flows only, with strict timeout and **Missing Evidence Disclosure**.
 7. **Short-Horizon Behavioral Escalation:** Causal (`[t - W, t]`) sliding-window Markov / logistic hazard baseline emits `PROBABILISTIC_FORECAST` escalation scores (`15m`/`30m`/`60m`) with uncertainty intervals and `known_limitations`.
 8. **Offline Threat Intelligence Enrichment:** Correlates SIDs, tactics, and observed behavior with local MITRE ATT&CK STIX & Suricata rule metadata (`corroborated` vs `context_only`).
@@ -161,13 +163,13 @@ CyberSentinel/
 ├── backend/
 │   ├── alembic/               # Standard SQLAlchemy/Alembic migrations (no partitions)
 │   ├── app/
-│   │   ├── api/               # FastAPI /api/v1 routers (Auth, Ingestion, Analytics, Incidents, Detections, Explanations, Models)
+│   │   ├── api/               # FastAPI /api/v1 routers (Auth, Ingestion, Analytics, Incidents, Detections, Explanations, Episodes, Models)
 │   │   ├── core/              # Config, security, rate-limit, advisory-locked audit logger, DuckDB helper
-│   │   ├── ml/                # D1/D2 dataset prep, splitting, CPU training, cs_ml_json_v1 runtime, inference & exact SHAP
-│   │   ├── models/            # SQLAlchemy 2.0 ORM models (22 normalized tables; Alembic 0001..0007)
+│   │   ├── ml/                # D1/D2/D3 dataset prep, splitting, CPU training, cs_ml_json_v1 runtime, inference, SHAP & correlation
+│   │   ├── models/            # SQLAlchemy 2.0 ORM models (22 normalized tables; Alembic 0001..0008)
 │   │   ├── schemas/           # Pydantic v2 DTOs
 │   │   ├── worker/            # PG SKIP LOCKED async job consumer & packet-sandbox spool client
-│   │   └── services/          # Normalizer, Parquet writer, DuckDB analytics, audit, response actions (D3/D4 future)
+│   │   └── services/          # Normalizer, Parquet writer, DuckDB analytics, audit, response actions (D4 future)
 │   └── tests/
 ├── frontend/
 │   ├── src/                   # React + TS + Tailwind + TanStack Query + Zod (5 MVP views)

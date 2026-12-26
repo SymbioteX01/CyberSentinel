@@ -91,6 +91,10 @@
 - Backward-compatible `cs_ml_json_v1` additions (`training_background_mean` for LR; `weighted_n_node_samples` for RF trees) with explicit approximation disclosures when explaining legacy D1 artifacts.
 - Versioned explanation schema (`xai_v1`) persisted in `xai_explanations` via Alembic migration `0007_xai_explanations_d2`, pre-validated directly from `FlaggedEvent.feature_summary` (zero full-Parquet reload), with `/api/v1/explanations/*` endpoints, RBAC/ownership guards, idempotent concurrency, and OOD warning status.
 
+**Implemented in Issue D3 (`feat/d3-episode-correlation`):**
+- Deterministic bounded episode correlation engine (`backend/app/ml/correlation.py`, `d3_corr_v1`) consuming existing `Detection` + `FlaggedEvent` rows (`batch_limit <= 500`, zero Redis/Kafka) with strict tenant isolation (`owner_id`), SHA-256 `correlation_key` over `(owner_id, src_ip, dst_ip, protocol, dst_port_or_wildcard, category_key)`, missing-IP non-merge safety, and explicit `window_seconds` / `max_gap_seconds` boundary splits.
+- Same-event alert deduplication (`is_duplicate_event`), lifecycle state machine (`open -> active -> quiescent -> closed`) with `quiescent` auto-reopen and admin-only `closed -> open` audit reason, separation of `max_detection_confidence` / `correlation_strength` / `severity` / `incident_confirmed`, PostgreSQL concurrency (`pg_advisory_xact_lock`, `FOR UPDATE`, `uq_episode_detections_detection_id`), and idempotent human-initiated incident promotion via Alembic migration `0008_episode_correlation_d3`.
+- Authenticated `/api/v1/episodes` REST endpoints (`POST /correlate`, `GET`, `GET /{id}`, `GET /{id}/detections`, `GET /{id}/timeline`, `POST /{id}/status`, `POST /{id}/promote-incident`) with strict RBAC (`auditor` read-only, `analyst` owner-scoped) and zero autonomous containment actions.
+
 **Deferred to Subsequent Milestones (Interfaces Preserved):**
-- **D3:** Episode correlation, institutional allowlist suppression, alert deduplication, and automatic incident grouping in `episodes`.
 - **D4:** Short-horizon causal window escalation forecasting (`PROBABILISTIC_FORECAST`) in `escalation_scores`.
