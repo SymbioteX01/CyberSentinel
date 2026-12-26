@@ -212,6 +212,10 @@ class FlaggedEvent(Base):
         DateTime(timezone=True), nullable=True, index=True
     )
 
+    __table_args__ = (
+        UniqueConstraint("ingestion_id", "source_record_ref", name="uq_flagged_events_ingestion_ref"),
+    )
+
 
 class EntityWindowState(Base):
     __tablename__ = "entity_window_states"
@@ -251,10 +255,24 @@ class MLModel(Base):
     algorithm: Mapped[str] = mapped_column(String(64), nullable=False)
     version: Mapped[str] = mapped_column(String(32), nullable=False)
     feature_profile: Mapped[str] = mapped_column(String(32), nullable=False)
+    feature_schema_version: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="cnes_v1"
+    )
+    feature_names_json: Mapped[list] = mapped_column(JSONBCompat(), nullable=False, default=list)
+    preprocessing_config_json: Mapped[dict] = mapped_column(
+        JSONBCompat(), nullable=False, default=dict
+    )
     artifact_uri: Mapped[str] = mapped_column(String(512), nullable=False)
     artifact_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     calibration_method: Mapped[str | None] = mapped_column(String(32), nullable=True)
     ood_threshold: Mapped[float | None] = mapped_column(Float, nullable=True)
+    approval_status: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="experimental"
+    )
+    approved_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     training_dataset_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("datasets.id", ondelete="RESTRICT"), nullable=False
@@ -267,6 +285,11 @@ class MLModel(Base):
         CheckConstraint(
             "task_type IN ('classifier', 'anomaly', 'escalation')", name="ck_ml_models_task_type"
         ),
+        CheckConstraint(
+            "approval_status IN ('experimental', 'validated', 'approved', 'deprecated', 'revoked')",
+            name="ck_ml_models_approval_status",
+        ),
+        Index("ix_ml_models_active_profile", "is_active", "feature_profile"),
     )
 
 
@@ -301,28 +324,43 @@ class Detection(Base):
     __tablename__ = "detections"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
+    ingestion_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("ingestion_jobs.id", ondelete="CASCADE"), nullable=True, index=True
+    )
     event_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("flagged_events.id", ondelete="CASCADE"), nullable=False, index=True
     )
     model_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("ml_models.id", ondelete="SET NULL"), nullable=True
     )
+    model_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    feature_profile: Mapped[str | None] = mapped_column(String(32), nullable=True)
     rule_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     evidence_tier: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
     predicted_label: Mapped[str] = mapped_column(String(64), nullable=False)
     raw_score: Mapped[float | None] = mapped_column(Float, nullable=True)
     calibrated_confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    anomaly_score: Mapped[float | None] = mapped_column(Float, nullable=True)
     is_ood: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     ood_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    processing_status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="completed"
+    )
+    provenance_json: Mapped[dict] = mapped_column(JSONBCompat(), nullable=False, default=dict)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow, index=True
     )
 
     __table_args__ = (
+        UniqueConstraint("event_id", "model_id", name="uq_detections_event_model"),
         CheckConstraint(
             "evidence_tier IN ('CONFIRMED_RULE_MATCH', 'ML_SUSPICIOUS_CLASSIFICATION', "
             "'ANOMALY_REQUIRES_INVESTIGATION', 'OUT_OF_DISTRIBUTION')",
             name="ck_detections_evidence_tier",
+        ),
+        CheckConstraint(
+            "processing_status IN ('completed', 'rejected_incompatible', 'ood_abstained')",
+            name="ck_detections_processing_status",
         ),
     )
 

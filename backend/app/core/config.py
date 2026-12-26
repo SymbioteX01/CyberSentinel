@@ -38,6 +38,7 @@ class Settings(BaseSettings):
     argon2_parallelism: int = 2
 
     cs_data_dir: str = "./data"
+    cs_models_dir: str = "./ml/models"
     cs_max_upload_bytes: int = 262_144_000
     cs_max_uncompressed_bytes: int = 524_288_000
     cs_max_line_bytes: int = 1_048_576
