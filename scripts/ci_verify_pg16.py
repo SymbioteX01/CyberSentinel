@@ -734,6 +734,7 @@ def main() -> None:
 
         from app.ml.correlation import (
             CorrelationConfig,
+            CorrelationError,
             correlate_detections,
             promote_episode_to_incident,
             transition_episode_status,
@@ -971,6 +972,110 @@ def main() -> None:
                 == 1
             )
 
+        # AB-BA reversed-key-order multi-key batch correlation concurrency check (deadlock-free)
+        abba_job1 = uuid.uuid4()
+        abba_job2 = uuid.uuid4()
+        t_abba = datetime(2026, 6, 1, 11, 0, 0, tzinfo=UTC)
+        with app_session() as db:
+            for jid, suffix, order_ips in [
+                (abba_job1, "1", ["10.70.0.1", "10.70.0.2"]),
+                (abba_job2, "2", ["10.70.0.2", "10.70.0.1"]),
+            ]:
+                db.add(
+                    IngestionJob(
+                        id=jid,
+                        uploaded_by=uid,
+                        original_filename_sanitized=f"abba_{suffix}.log",
+                        source_format="zeek_json",
+                        extractor_tool="zeek",
+                        file_sha256=uuid.uuid4().hex * 2,
+                        file_size_bytes=256,
+                        storage_uri=f"quarantine/{jid}.bin",
+                        feature_profile=FeatureProfile.MINIMAL.value,
+                        status="COMPLETED",
+                        total_records=2,
+                        parsed_records=2,
+                        malformed_records=0,
+                        completed_at=datetime.now(UTC),
+                    )
+                )
+                db.flush()
+                for idx_e, sip in enumerate(order_ips):
+                    fe_ab = FlaggedEvent(
+                        id=uuid.uuid4(),
+                        ingestion_id=jid,
+                        source_record_ref=f"zeek:abba_{suffix}_{idx_e}",
+                        ts_start_utc=t_abba + timedelta(seconds=idx_e * 5),
+                        src_ip=sip,
+                        dst_ip="192.168.70.10",
+                        src_port=45000 + idx_e,
+                        dst_port=443,
+                        protocol="tcp",
+                        direction="bidirectional",
+                        is_unidirectional=False,
+                        feature_profile=FeatureProfile.MINIMAL.value,
+                        missing_features=[],
+                        feature_summary={"duration_ms": 12.0},
+                        protocol_meta={"src_ip_present": True, "dst_ip_present": True},
+                    )
+                    db.add(fe_ab)
+                    db.flush()
+                    db.add(
+                        Detection(
+                            id=uuid.uuid4(),
+                            ingestion_id=jid,
+                            event_id=fe_ab.id,
+                            model_id=None,
+                            model_version="v1",
+                            feature_profile=FeatureProfile.MINIMAL.value,
+                            evidence_tier=EvidenceTier.ML_SUSPICIOUS_CLASSIFICATION.value,
+                            predicted_label="DOS_DDOS",
+                            raw_score=0.90,
+                            calibrated_confidence=0.90,
+                            processing_status="completed",
+                            provenance_json={"abba": suffix},
+                        )
+                    )
+            db.commit()
+
+        def _corr_abba(target_jid: uuid.UUID) -> int:
+            with app_session() as db:
+                res = correlate_detections(
+                    db,
+                    actor_user_id=uid,
+                    actor_role="analyst",
+                    job_id=target_jid,
+                )
+                return res.detections_correlated
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            abba_counts = list(pool.map(_corr_abba, [abba_job1, abba_job2]))
+        assert sum(abba_counts) == 4
+
+        # Concurrent status updates + post-D3 hash-chained audit verification
+        def _conc_status(idx_s: int) -> str:
+            with app_session() as db:
+                actor = db.get(User, uid)
+                target = EpisodeStatus.QUIESCENT.value if idx_s % 2 == 0 else EpisodeStatus.CLOSED.value
+                try:
+                    ep_out = transition_episode_status(
+                        db,
+                        episode_id=d3_ep_id,
+                        target_status=target,
+                        actor_user=actor,
+                        reason=f"conc status {idx_s}",
+                    )
+                    return ep_out.status
+                except CorrelationError as exc:
+                    return exc.code
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            d3_status_conc = list(pool.map(_conc_status, range(2)))
+
+        with app_session() as db:
+            d3_chain_ok, d3_chain_total, d3_broken_id = verify_audit_chain(db)
+            assert d3_chain_ok, f"Post-D3 audit chain broken at {d3_broken_id} ({d3_chain_total} rows)"
+
     mig_eng.dispose()
     app_eng.dispose()
 
@@ -997,8 +1102,12 @@ def main() -> None:
         "xai_pg16_concurrent_explanations": conc_xai,
         "xai_pg16_mid_run_revocation_zero_partial": True,
         "d3_pg16_concurrent_correlation": d3_conc_runs,
+        "d3_pg16_abba_multikey_correlation": abba_counts,
         "d3_pg16_quiescent_reopen": True,
         "d3_pg16_concurrent_promotion": d3_promotes,
+        "d3_pg16_concurrent_status": d3_status_conc,
+        "d3_pg16_post_audit_chain_valid": d3_chain_ok,
+        "d3_pg16_post_audit_chain_total": d3_chain_total,
     }
     (out_dir / "pg16_verification_report.json").write_text(
         json.dumps(report, indent=2), encoding="utf-8"

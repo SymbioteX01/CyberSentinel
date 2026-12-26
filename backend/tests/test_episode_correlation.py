@@ -635,3 +635,244 @@ def test_invalid_promotion_and_bounded_batch_cpu_memory_profile(
         # Generous CI-safe bounds checking CPU/RAM footprint stays minimal
         assert elapsed_ms < 10_000.0
         assert peak_bytes < 32 * 1024 * 1024
+
+
+def test_excludes_ood_abstained_rejected_and_safely_ignores_nan_and_prevents_downgrade(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Verify ood_abstained/rejected_incompatible detections are ignored, NaN confidence stays JSON-safe, and severity never downgrades."""
+    app, _engine, Session, users = _setup_app_and_users(tmp_path, monkeypatch)
+    analyst1 = users["analyst1"]
+    t0 = datetime(2026, 5, 2, 9, 0, 0, tzinfo=UTC)
+
+    with Session() as db:
+        job = _seed_job(db, owner_id=analyst1.id, name="ood_guard.pcap")
+        fe_ood = _seed_event(db, job_id=job.id, ts=t0)
+        _seed_detection(
+            db,
+            job_id=job.id,
+            event_id=fe_ood.id,
+            evidence_tier=EvidenceTier.OUT_OF_DISTRIBUTION.value,
+            predicted_label="OUT_OF_DISTRIBUTION",
+            confidence=None,
+            processing_status="ood_abstained",
+        )
+        fe_rej = _seed_event(db, job_id=job.id, ts=t0 + timedelta(seconds=5))
+        _seed_detection(
+            db,
+            job_id=job.id,
+            event_id=fe_rej.id,
+            evidence_tier=EvidenceTier.ML_SUSPICIOUS_CLASSIFICATION.value,
+            predicted_label="DOS_DDOS",
+            confidence=0.95,
+            processing_status="rejected_incompatible",
+        )
+
+        # Valid completed high-confidence flows + subsequent NaN/low confidence flow must stay >= initial severity
+        for idx, conf in enumerate([0.92, 0.91, 0.93, 0.25, float("nan")]):
+            fe = _seed_event(
+                db,
+                job_id=job.id,
+                ts=t0 + timedelta(seconds=10 + idx),
+                src_ip="10.77.0.5",
+                dst_ip="192.168.77.10",
+            )
+            _seed_detection(
+                db,
+                job_id=job.id,
+                event_id=fe.id,
+                evidence_tier=EvidenceTier.ML_SUSPICIOUS_CLASSIFICATION.value,
+                predicted_label="DOS_DDOS",
+                confidence=conf,
+                processing_status="completed",
+            )
+        db.commit()
+
+        res = correlate_detections(
+            db, actor_user_id=analyst1.id, actor_role=analyst1.role
+        )
+        assert res.detections_scanned == 5
+        assert res.detections_correlated == 5
+        assert res.episodes_created == 1
+
+        ep = db.execute(select(Episode)).scalar_one()
+        assert ep.severity == "high"
+        assert ep.max_confidence == pytest.approx(0.93)
+
+        # Retry after partial commit failure cleanly correlates without counter corruption
+        fe_extra = _seed_event(
+            db,
+            job_id=job.id,
+            ts=t0 + timedelta(seconds=20),
+            src_ip="10.77.0.5",
+            dst_ip="192.168.77.10",
+        )
+        _seed_detection(
+            db,
+            job_id=job.id,
+            event_id=fe_extra.id,
+            evidence_tier=EvidenceTier.ML_SUSPICIOUS_CLASSIFICATION.value,
+            predicted_label="DOS_DDOS",
+            confidence=0.10,
+            processing_status="completed",
+        )
+        db.commit()
+
+        real_commit = db.commit
+        monkeypatch.setattr(db, "commit", lambda: (_ for _ in ()).throw(RuntimeError("retry failure")))
+        with pytest.raises(RuntimeError, match="retry failure"):
+            correlate_detections(db, actor_user_id=analyst1.id, actor_role=analyst1.role)
+        monkeypatch.setattr(db, "commit", real_commit)
+
+        res_retry = correlate_detections(
+            db, actor_user_id=analyst1.id, actor_role=analyst1.role
+        )
+        assert res_retry.detections_correlated == 1
+        db.refresh(ep)
+        assert ep.flow_count == 6
+        assert ep.detection_count == 6
+        assert ep.severity == "high"
+
+    client = TestClient(app)
+    h_a1 = _login_headers(client, "analyst1_corr", "Analyst1Corr!12")
+    r_list = client.get("/api/v1/episodes", headers=h_a1)
+    assert r_list.status_code == 200
+    assert len(r_list.json()["items"]) == 1
+
+
+def test_closest_window_selection_and_multistage_separation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Verify closest eligible episode wins over later-end episode and multi-stage attacks stay distinct."""
+    _app, _engine, Session, users = _setup_app_and_users(tmp_path, monkeypatch)
+    analyst1 = users["analyst1"]
+    t0 = datetime(2026, 5, 2, 10, 0, 0, tzinfo=UTC)
+
+    with Session() as db:
+        job = _seed_job(db, owner_id=analyst1.id, name="windows.pcap")
+        # Stage 1 + Stage 2 on identical 5-tuple stay separated by attack category
+        fe_s1 = _seed_event(db, job_id=job.id, ts=t0)
+        fe_s2 = _seed_event(db, job_id=job.id, ts=t0 + timedelta(seconds=5))
+        _seed_detection(db, job_id=job.id, event_id=fe_s1.id, predicted_label="RECONNAISSANCE")
+        _seed_detection(db, job_id=job.id, event_id=fe_s2.id, predicted_label="EXPLOIT")
+
+        # Seed two separate windows on another tuple: E1 at t0..t0+60s, E2 at t0+420s
+        fe_w1 = _seed_event(db, job_id=job.id, ts=t0, src_ip="10.66.0.1")
+        fe_w2 = _seed_event(db, job_id=job.id, ts=t0 + timedelta(seconds=420), src_ip="10.66.0.1")
+        _seed_detection(db, job_id=job.id, event_id=fe_w1.id, predicted_label="BRUTE_FORCE")
+        _seed_detection(db, job_id=job.id, event_id=fe_w2.id, predicted_label="BRUTE_FORCE")
+        db.commit()
+
+        correlate_detections(
+            db,
+            actor_user_id=analyst1.id,
+            actor_role=analyst1.role,
+            config=CorrelationConfig(window_seconds=900, max_gap_seconds=300),
+        )
+
+        # Out-of-order arrival at t0+130s: gap to E1 is 130s, gap to E2 is 290s -> must join E1!
+        fe_mid = _seed_event(db, job_id=job.id, ts=t0 + timedelta(seconds=130), src_ip="10.66.0.1")
+        _seed_detection(db, job_id=job.id, event_id=fe_mid.id, predicted_label="BRUTE_FORCE")
+        db.commit()
+
+        correlate_detections(
+            db,
+            actor_user_id=analyst1.id,
+            actor_role=analyst1.role,
+            config=CorrelationConfig(window_seconds=900, max_gap_seconds=300),
+        )
+
+        bf_eps = (
+            db.execute(
+                select(Episode)
+                .where(Episode.attack_family == "BRUTE_FORCE")
+                .order_by(Episode.window_start_utc.asc())
+            )
+            .scalars()
+            .all()
+        )
+        assert [ep.flow_count for ep in bf_eps] == [2, 1]
+        assert db.execute(
+            select(func.count(Episode.id)).where(Episode.attack_family.in_(("RECONNAISSANCE", "EXPLOIT")))
+        ).scalar_one() == 2
+
+
+def test_null_owner_isolation_and_promotion_rollback_and_audit_chain(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Verify NULL-owner episodes fail closed for analysts across all endpoints and promotion rollback leaves zero partial state."""
+    from sqlalchemy import delete
+    from sqlalchemy.exc import IntegrityError as SAIntegrityError
+
+    app, _engine, Session, users = _setup_app_and_users(tmp_path, monkeypatch)
+    analyst1 = users["analyst1"]
+    t0 = datetime(2026, 5, 2, 11, 0, 0, tzinfo=UTC)
+
+    with Session() as db:
+        job = _seed_job(db, owner_id=analyst1.id, name="null_owner.pcap")
+        fe = _seed_event(db, job_id=job.id, ts=t0)
+        _seed_detection(db, job_id=job.id, event_id=fe.id)
+        # Pre-0008 / unowned episode with owner_id=None must NEVER leak to or merge with analysts
+        unowned_ep = Episode(
+            owner_id=None,
+            correlation_key="",
+            entity_ip="10.0.1.50",
+            window_start_utc=t0,
+            window_end_utc=t0,
+            attack_family="DOS_DDOS",
+            evidence_tier=EvidenceTier.ML_SUSPICIOUS_CLASSIFICATION.value,
+            status=EpisodeStatus.OPEN.value,
+            severity="medium",
+            flow_count=1,
+            detection_count=1,
+        )
+        db.add(unowned_ep)
+        db.commit()
+        unowned_id = str(unowned_ep.id)
+
+        correlate_detections(db, actor_user_id=analyst1.id, actor_role=analyst1.role)
+        # Must create separate owned episode rather than merging into unowned_ep
+        owned_ep = db.execute(select(Episode).where(Episode.owner_id == analyst1.id)).scalar_one()
+        owned_id = owned_ep.id
+
+        # Uploader deletion is blocked when foreign keys are active (`ondelete=RESTRICT`)
+        db.execute(select(1))
+        conn = db.connection()
+        conn.exec_driver_sql("PRAGMA foreign_keys=ON")
+        with pytest.raises(SAIntegrityError):
+            db.execute(delete(User).where(User.id == analyst1.id))
+        db.rollback()
+
+        # Simulate promotion DB failure mid-commit -> zero partial Incident/EvidenceLink/AuditLog
+        real_commit = db.commit
+        monkeypatch.setattr(db, "commit", lambda: (_ for _ in ()).throw(RuntimeError("promote boom")))
+        with pytest.raises(RuntimeError, match="promote boom"):
+            promote_episode_to_incident(db, episode_id=owned_id, actor_user=analyst1)
+        monkeypatch.setattr(db, "commit", real_commit)
+
+        assert db.execute(select(func.count(Incident.id))).scalar_one() == 0
+        assert db.execute(select(func.count(IncidentEvidenceLink.id))).scalar_one() == 0
+        db.refresh(owned_ep)
+        assert owned_ep.incident_id is None
+
+    client = TestClient(app)
+    h_a1 = _login_headers(client, "analyst1_corr", "Analyst1Corr!12")
+    h_aud = _login_headers(client, "auditor_corr", "AuditorCorr!123")
+    h_adm = _login_headers(client, "admin_corr", "AdminCorr!12345")
+
+    # NULL owner_id episode fails closed across ALL nested analyst endpoints
+    assert len(client.get("/api/v1/episodes", headers=h_a1).json()["items"]) == 1
+    assert client.get(f"/api/v1/episodes/{unowned_id}", headers=h_a1).status_code == 403
+    assert client.get(f"/api/v1/episodes/{unowned_id}/detections", headers=h_a1).status_code == 403
+    assert client.get(f"/api/v1/episodes/{unowned_id}/timeline", headers=h_a1).status_code == 403
+    assert client.post(f"/api/v1/episodes/{unowned_id}/status", json={"status": "closed"}, headers=h_a1).status_code == 403
+    assert client.post(f"/api/v1/episodes/{unowned_id}/promote-incident", json={}, headers=h_a1).status_code == 403
+
+    # Auditor can read NULL owner_id episode but cannot mutate; Admin can access both
+    assert client.get(f"/api/v1/episodes/{unowned_id}", headers=h_aud).status_code == 200
+    assert len(client.get("/api/v1/episodes", headers=h_adm).json()["items"]) == 2
+    assert client.post(f"/api/v1/episodes/{unowned_id}/status", json={"status": "closed"}, headers=h_aud).status_code == 403
+
+    with Session() as db:
+        audit_ok, _cnt, err = verify_audit_chain(db)
+        assert audit_ok, err
