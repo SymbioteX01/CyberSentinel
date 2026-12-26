@@ -379,8 +379,11 @@ def _adapt_row_to_cnes(
             val, err = _parse_float(_first_present(raw_row, cands))
             if err is not None or val is None:
                 return None, raw_label_str, norm_enum.value, None, "missing_rich_pcap_features"
-            if target_col.endswith("_ratio") and val > 1.0 and tot_pkts > 0:
-                val = min(val / tot_pkts, 1.0)
+            if target_col.endswith("_ratio") and _first_present(raw_row, (target_col,)) is None:
+                if tot_pkts > 0:
+                    val = min(val / tot_pkts, 1.0)
+                else:
+                    return None, raw_label_str, norm_enum.value, None, "invalid_flag_count_denominator"
             if "iat_" in target_col and cands[0].startswith("flow iat") and _first_present(raw_row, (target_col,)) is None:
                 val = val / 1000.0
             record[target_col] = float(val)

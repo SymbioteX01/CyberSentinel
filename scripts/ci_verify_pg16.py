@@ -375,6 +375,258 @@ def main() -> None:
         except IntegrityError:
             db.rollback()
 
+    # F. D1 PostgreSQL 16 end-to-end real run_inference_for_job concurrency, rollback & mid-run state change
+    import tempfile
+
+    import pandas as pd
+    from app.ml.inference import InferencePreconditionError, run_inference_for_job
+    from app.ml.models_runtime import FittedPreprocessor, train_random_forest_artifact
+    from app.ml.serialization import save_model_artifact
+    from app.ml.trainer import approve_model
+    from app.models.entities import ModelEvaluation
+    from app.services.normalizer import NormalizedEventRecord
+    from app.services.parquet_writer import AtomicParquetWriter
+    from cybersentinel_core import (
+        FeatureProfile,
+        SourceFormat,
+        get_profile_feature_contract,
+    )
+
+    with tempfile.TemporaryDirectory() as tmp_d:
+        tmp_root = Path(tmp_d)
+        data_root = tmp_root / "data"
+        models_root = tmp_root / "models"
+        contract = get_profile_feature_contract(FeatureProfile.MINIMAL)
+        rows = []
+        for idx in range(24):
+            ben = idx < 14
+            rows.append(
+                {
+                    "duration_ms": 150.0 if ben else 4.0,
+                    "fwd_pkts": 8.0 if ben else 300.0,
+                    "bwd_pkts": 7.0 if ben else 1.0,
+                    "fwd_bytes": 900.0 if ben else 52000.0,
+                    "bwd_bytes": 1100.0 if ben else 60.0,
+                    "pkt_rate": 100.0 if ben else 75250.0,
+                    "byte_rate": 13333.0 if ben else 13015000.0,
+                    "fwd_mean_pkt_len": 112.5 if ben else 173.3,
+                    "bwd_mean_pkt_len": 157.1 if ben else 60.0,
+                    "fwd_bwd_pkt_ratio": 1.14 if ben else 300.0,
+                    "fwd_bwd_byte_ratio": 0.81 if ben else 866.6,
+                    "protocol": "tcp",
+                    "conn_state_group": "established" if ben else "reset_or_rejected",
+                    "is_unidirectional": False,
+                    "normalized_label": "BENIGN" if ben else "DOS_DDOS",
+                }
+            )
+        tr_df = pd.DataFrame(rows)
+        pre = FittedPreprocessor.fit(tr_df, contract)
+        rf_art = train_random_forest_artifact(tr_df, tr_df, pre, version="2.0.0", n_estimators=15)
+        art_uri, art_sha, _ = save_model_artifact(
+            models_root=models_root,
+            artifact=rf_art,
+            model_card={"feature_profile": "cnes_v1_minimal", "feature_names": list(contract.feature_names)},
+        )
+
+        # Register validated model in PG16 and promote via approve_model
+        with app_session() as db:
+            real_mod = MLModel(
+                name=rf_art["name"],
+                task_type="classifier",
+                algorithm="random_forest",
+                version=rf_art["version"],
+                feature_profile="cnes_v1_minimal",
+                feature_schema_version="cnes_v1",
+                feature_names_json=list(contract.feature_names),
+                preprocessing_config_json={},
+                artifact_uri=art_uri,
+                artifact_sha256=art_sha,
+                approval_status="validated",
+                is_active=False,
+                training_dataset_id=ds.id,
+            )
+            db.add(real_mod)
+            db.flush()
+            db.add(
+                ModelEvaluation(
+                    model_id=real_mod.id,
+                    eval_dataset_id=ds.id,
+                    split_type="temporal_group",
+                    embargo_minutes=15,
+                    precision=1.0,
+                    recall=1.0,
+                    macro_f1=1.0,
+                    fpr=0.0,
+                    run_manifest_uri="runs/pg16_verify/evaluation_report.json",
+                )
+            )
+            db.commit()
+            real_mod_id = real_mod.id
+
+        with app_session() as db:
+            approve_model(db, model_id=real_mod_id, models_root=models_root, approver_user_id=uid)
+
+        # Publish real Parquet job on disk & DB
+        inf_job_id = uuid.uuid4()
+        with AtomicParquetWriter(
+            data_dir=data_root, ingestion_id=inf_job_id, profile=FeatureProfile.MINIMAL
+        ) as writer:
+            writer.write_record(
+                NormalizedEventRecord(
+                    ingestion_id=inf_job_id,
+                    source_record_ref="pg16:attack1",
+                    source_format=SourceFormat.ZEEK_JSON,
+                    extractor_tool="zeek",
+                    feature_schema_version="cnes_v1",
+                    feature_profile=FeatureProfile.MINIMAL,
+                    is_eligible=True,
+                    ts_start_utc=datetime.now(UTC).isoformat(),
+                    src_ip="10.0.0.50",
+                    dst_ip="10.0.0.99",
+                    src_port=51200,
+                    dst_port=80,
+                    protocol_raw="tcp",
+                    direction="bidirectional",
+                    features={k: rows[-1][k] for k in contract.feature_names},
+                )
+            )
+            pub = writer.finalize()
+
+        with app_session() as db:
+            db.add(
+                IngestionJob(
+                    id=inf_job_id,
+                    uploaded_by=uid,
+                    original_filename_sanitized="pg16_live.log",
+                    source_format="zeek_json",
+                    extractor_tool="zeek",
+                    file_sha256=uuid.uuid4().hex * 2,
+                    file_size_bytes=512,
+                    storage_uri=f"quarantine/{inf_job_id}.bin",
+                    parquet_uri=pub.parquet_uri,
+                    parquet_sha256=pub.sha256,
+                    feature_profile=FeatureProfile.MINIMAL.value,
+                    status="COMPLETED",
+                    total_records=1,
+                    parsed_records=1,
+                    malformed_records=0,
+                    completed_at=datetime.now(UTC),
+                )
+            )
+            db.commit()
+
+        # 4 concurrent workers running real inference on the same job_id -> exactly 1 creates detections!
+        def _conc_infer(_idx: int) -> tuple[bool, int]:
+            with app_session() as db:
+                res = run_inference_for_job(
+                    db,
+                    job_id=inf_job_id,
+                    actor_user_id=uid,
+                    data_dir=data_root,
+                    models_root=models_root,
+                    model_id=real_mod_id,
+                )
+                return res.idempotent_replay, res.detections_created
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            conc_runs = list(pool.map(_conc_infer, range(4)))
+        assert sum(1 for rep, _ in conc_runs if not rep) == 1
+        assert sum(created for _, created in conc_runs) == 1
+        assert sum(1 for rep, _ in conc_runs if rep) == 3
+
+        # Simulate mid-inference deactivation before commit on PG16 -> 0 partial detections written!
+        rb_job_id = uuid.uuid4()
+        with AtomicParquetWriter(
+            data_dir=data_root, ingestion_id=rb_job_id, profile=FeatureProfile.MINIMAL
+        ) as writer:
+            writer.write_record(
+                NormalizedEventRecord(
+                    ingestion_id=rb_job_id,
+                    source_record_ref="pg16:rb1",
+                    source_format=SourceFormat.ZEEK_JSON,
+                    extractor_tool="zeek",
+                    feature_schema_version="cnes_v1",
+                    feature_profile=FeatureProfile.MINIMAL,
+                    is_eligible=True,
+                    ts_start_utc=datetime.now(UTC).isoformat(),
+                    src_ip="10.0.0.51",
+                    dst_ip="10.0.0.99",
+                    src_port=51201,
+                    dst_port=80,
+                    protocol_raw="tcp",
+                    direction="bidirectional",
+                    features={k: rows[-1][k] for k in contract.feature_names},
+                )
+            )
+            pub_rb = writer.finalize()
+
+        with app_session() as db:
+            db.add(
+                IngestionJob(
+                    id=rb_job_id,
+                    uploaded_by=uid,
+                    original_filename_sanitized="pg16_rb.log",
+                    source_format="zeek_json",
+                    extractor_tool="zeek",
+                    file_sha256=uuid.uuid4().hex * 2,
+                    file_size_bytes=512,
+                    storage_uri=f"quarantine/{rb_job_id}.bin",
+                    parquet_uri=pub_rb.parquet_uri,
+                    parquet_sha256=pub_rb.sha256,
+                    feature_profile=FeatureProfile.MINIMAL.value,
+                    status="COMPLETED",
+                    total_records=1,
+                    parsed_records=1,
+                    malformed_records=0,
+                    completed_at=datetime.now(UTC),
+                )
+            )
+            db.commit()
+
+        from app.ml.models_runtime import PureNumpyModelRuntime
+
+        orig_predict = PureNumpyModelRuntime.predict_batch
+        revoked_mid = {"done": False}
+
+        def _pg16_revoke_during_predict(self, batch_rows):
+            if not revoked_mid["done"]:
+                revoked_mid["done"] = True
+                with app_session() as db2:
+                    m2 = db2.get(MLModel, real_mod_id)
+                    m2.is_active = False
+                    m2.approval_status = "revoked"
+                    db2.commit()
+            return orig_predict(self, batch_rows)
+
+        PureNumpyModelRuntime.predict_batch = _pg16_revoke_during_predict
+        try:
+            with app_session() as db:
+                try:
+                    run_inference_for_job(
+                        db,
+                        job_id=rb_job_id,
+                        actor_user_id=uid,
+                        data_dir=data_root,
+                        models_root=models_root,
+                        model_id=real_mod_id,
+                    )
+                    raise AssertionError("Expected InferencePreconditionError on mid-run revocation")
+                except InferencePreconditionError as exc:
+                    assert exc.code == "model_state_changed_during_inference"
+        finally:
+            PureNumpyModelRuntime.predict_batch = orig_predict
+
+        with app_session() as db:
+            rem_det = db.execute(
+                text("SELECT COUNT(*) FROM detections WHERE ingestion_id = :jid"),
+                {"jid": rb_job_id},
+            ).scalar_one()
+            rem_fe = db.execute(
+                text("SELECT COUNT(*) FROM flagged_events WHERE ingestion_id = :jid"),
+                {"jid": rb_job_id},
+            ).scalar_one()
+            assert rem_det == 0 and rem_fe == 0
+
     mig_eng.dispose()
     app_eng.dispose()
 
@@ -396,6 +648,8 @@ def main() -> None:
         "cs_app_grants": grants,
         "cs_app_immutability": immutability,
         "ml_detection_duplicate_prevention": det_conc,
+        "ml_pg16_concurrent_inference": conc_runs,
+        "ml_pg16_mid_run_revocation_zero_partial": True,
     }
     (out_dir / "pg16_verification_report.json").write_text(
         json.dumps(report, indent=2), encoding="utf-8"

@@ -362,11 +362,16 @@ def approve_model(
     activate: bool = True,
 ) -> MLModel:
     """Promote a validated model to `approved` after verifying evaluation + SHA-256."""
-    model = db.get(MLModel, model_id)
+    stmt = select(MLModel).where(MLModel.id == model_id)
+    if db.get_bind().dialect.name == "postgresql":
+        stmt = stmt.with_for_update()
+    model = db.execute(stmt).scalar_one_or_none()
     if model is None:
         raise ValueError("Model not found")
-    if model.approval_status == ModelApprovalStatus.REVOKED.value:
-        raise ValueError("Revoked model cannot be approved")
+    if model.approval_status != ModelApprovalStatus.VALIDATED.value:
+        raise ValueError(
+            f"Only 'validated' models can be promoted to 'approved' (current status: '{model.approval_status}')"
+        )
 
     eval_exists = db.execute(
         select(ModelEvaluation.id).where(ModelEvaluation.model_id == model.id).limit(1)
@@ -379,18 +384,15 @@ def approve_model(
         raise ValueError("Artifact SHA-256 verification failed; refusing approval")
 
     if activate:
-        existing_active = (
-            db.execute(
-                select(MLModel).where(
-                    MLModel.is_active.is_(True),
-                    MLModel.task_type == model.task_type,
-                    MLModel.feature_profile == model.feature_profile,
-                    MLModel.id != model.id,
-                )
-            )
-            .scalars()
-            .all()
+        active_stmt = select(MLModel).where(
+            MLModel.is_active.is_(True),
+            MLModel.task_type == model.task_type,
+            MLModel.feature_profile == model.feature_profile,
+            MLModel.id != model.id,
         )
+        if db.get_bind().dialect.name == "postgresql":
+            active_stmt = active_stmt.with_for_update()
+        existing_active = db.execute(active_stmt).scalars().all()
         for prev in existing_active:
             prev.is_active = False
 
@@ -426,24 +428,24 @@ def rollback_model(
     reason: str = "operator rollback",
 ) -> MLModel:
     """Explicitly reactivate an earlier approved model (without auto-replacing unapproved ones)."""
-    target = db.get(MLModel, model_id)
+    target_stmt = select(MLModel).where(MLModel.id == model_id)
+    if db.get_bind().dialect.name == "postgresql":
+        target_stmt = target_stmt.with_for_update()
+    target = db.execute(target_stmt).scalar_one_or_none()
     if target is None:
         raise ValueError("Target model not found")
     if target.approval_status != ModelApprovalStatus.APPROVED.value:
         raise ValueError("Rollback target must already have approval_status='approved'")
 
-    current_active = (
-        db.execute(
-            select(MLModel).where(
-                MLModel.is_active.is_(True),
-                MLModel.task_type == target.task_type,
-                MLModel.feature_profile == target.feature_profile,
-                MLModel.id != target.id,
-            )
-        )
-        .scalars()
-        .all()
+    active_stmt = select(MLModel).where(
+        MLModel.is_active.is_(True),
+        MLModel.task_type == target.task_type,
+        MLModel.feature_profile == target.feature_profile,
+        MLModel.id != target.id,
     )
+    if db.get_bind().dialect.name == "postgresql":
+        active_stmt = active_stmt.with_for_update()
+    current_active = db.execute(active_stmt).scalars().all()
     for m in current_active:
         m.is_active = False
 

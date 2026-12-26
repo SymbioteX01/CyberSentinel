@@ -254,9 +254,15 @@ def test_extract_model_feature_row_rejects_missing_bad_types_and_leakage():
 def test_attack_taxonomy_normalization_and_approval_enum():
     assert normalize_attack_label("BENIGN") == AttackTaxonomy.BENIGN
     assert normalize_attack_label("Normal") == AttackTaxonomy.BENIGN
+    assert normalize_attack_label("0") == AttackTaxonomy.BENIGN
+    assert normalize_attack_label("0.0") == AttackTaxonomy.BENIGN
+    assert normalize_attack_label("1.0") == AttackTaxonomy.OTHER_ATTACK
+    assert normalize_attack_label("Backdoors") == AttackTaxonomy.BACKDOOR_MALWARE
     assert normalize_attack_label("DDoS") == AttackTaxonomy.DOS_DDOS
     assert normalize_attack_label("PortScan") == AttackTaxonomy.RECONNAISSANCE
     assert normalize_attack_label("SSH-Patator") == AttackTaxonomy.BRUTE_FORCE
     assert normalize_attack_label("ransomware") == AttackTaxonomy.BACKDOOR_MALWARE
+    assert normalize_attack_label("totally_unrecognized_junk_label") is None
+    assert normalize_attack_label("nan") is None
     assert normalize_attack_label(None) is None
     assert ModelApprovalStatus.APPROVED.value == "approved"

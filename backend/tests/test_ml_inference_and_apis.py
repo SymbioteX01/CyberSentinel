@@ -8,7 +8,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from cybersentinel_core import EvidenceTier, FeatureProfile, SourceFormat
+from cybersentinel_core import (
+    EvidenceTier,
+    FeatureProfile,
+    ModelApprovalStatus,
+    SourceFormat,
+)
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
@@ -26,6 +31,7 @@ from app.models.entities import (
     FlaggedEvent,
     Incident,
     IngestionJob,
+    MLModel,
     User,
 )
 from app.services.audit import verify_audit_chain
@@ -430,6 +436,108 @@ def test_failed_inference_rolls_back_cleanly(tmp_path: Path, monkeypatch: pytest
                     data_dir=data_dir,
                     models_root=models_dir,
                 )
+
+        with Session() as db:
+            assert db.execute(select(Detection)).scalars().all() == []
+            assert db.execute(select(FlaggedEvent)).scalars().all() == []
+    finally:
+        engine.dispose()
+        get_settings.cache_clear()
+
+
+def test_governance_rejects_non_validated_approval_and_mid_inference_state_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    app, engine, Session, users, data_dir, models_dir = _setup_app_and_users(tmp_path, monkeypatch)
+    _ = app
+    try:
+        csv_path = tmp_path / "train.csv"
+        _write_synthetic_cnes_csv(csv_path, n_groups=6)
+        prep = prepare_dataset(
+            dataset_key="cnes_parquet", source_paths=[csv_path], output_dir=tmp_path / "prep"
+        )
+        prep_manifest = json.loads(Path(prep.manifest_path).read_text(encoding="utf-8"))
+        run_res = run_training_pipeline(
+            prepared_parquet_path=Path(prep.parquet_path),
+            prepared_manifest_path=Path(prep.manifest_path),
+            models_root=models_dir,
+            runs_root=tmp_path / "runs",
+        )
+        # Register with mark_validated=False -> remains 'experimental'
+        with Session() as db:
+            exp_regs = register_training_run_in_db(
+                db, run_result=run_res, prep_manifest=prep_manifest, mark_validated=False
+            )
+            exp_rf_id = next(m.id for m in exp_regs if m.algorithm == "random_forest")
+
+            # Experimental, deprecated, and revoked models MUST NOT be promotable to approved
+            with pytest.raises(ValueError, match="Only 'validated'"):
+                approve_model(
+                    db,
+                    model_id=exp_rf_id,
+                    models_root=models_dir,
+                    approver_user_id=users["admin"].id,
+                )
+
+            rf_row = db.get(MLModel, exp_rf_id)
+            assert rf_row is not None
+            for forbidden_state in (
+                ModelApprovalStatus.DEPRECATED.value,
+                ModelApprovalStatus.REVOKED.value,
+            ):
+                rf_row.approval_status = forbidden_state
+                db.commit()
+                with pytest.raises(ValueError, match="Only 'validated'"):
+                    approve_model(
+                        db,
+                        model_id=exp_rf_id,
+                        models_root=models_dir,
+                        approver_user_id=users["admin"].id,
+                    )
+
+            # Promote only after validation
+            rf_row.approval_status = ModelApprovalStatus.VALIDATED.value
+            db.commit()
+            approve_model(
+                db,
+                model_id=exp_rf_id,
+                models_root=models_dir,
+                approver_user_id=users["admin"].id,
+            )
+
+        job = _create_completed_parquet_job(
+            Session, data_dir=data_dir, owner_id=users["analyst1"].id
+        )
+
+        # Simulate concurrent deactivation of the model during inference before commit
+        from app.ml.inference import InferencePreconditionError
+        from app.ml.models_runtime import PureNumpyModelRuntime
+
+        orig_predict = PureNumpyModelRuntime.predict_batch
+        deactivated = {"done": False}
+
+        def _predict_and_revoke(self, rows):
+            if not deactivated["done"]:
+                deactivated["done"] = True
+                with Session() as other_db:
+                    other_m = other_db.get(MLModel, exp_rf_id)
+                    assert other_m is not None
+                    other_m.is_active = False
+                    other_m.approval_status = ModelApprovalStatus.REVOKED.value
+                    other_db.commit()
+            return orig_predict(self, rows)
+
+        monkeypatch.setattr(PureNumpyModelRuntime, "predict_batch", _predict_and_revoke)
+        with Session() as db:
+            with pytest.raises(InferencePreconditionError) as exc_mid:
+                run_inference_for_job(
+                    db,
+                    job_id=job.id,
+                    actor_user_id=users["analyst1"].id,
+                    data_dir=data_dir,
+                    models_root=models_dir,
+                )
+            assert exc_mid.value.code == "model_state_changed_during_inference"
 
         with Session() as db:
             assert db.execute(select(Detection)).scalars().all() == []
