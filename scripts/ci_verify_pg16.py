@@ -786,6 +786,7 @@ def main() -> None:
                 completed_at=datetime.now(UTC),
             )
             db.add(d3_job)
+            db.flush()
             fe_a = FlaggedEvent(
                 id=uuid.uuid4(),
                 ingestion_id=d3_job_id,
