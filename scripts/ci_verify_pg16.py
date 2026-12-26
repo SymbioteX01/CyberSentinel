@@ -583,34 +583,38 @@ def main() -> None:
             )
             db.commit()
 
-        with app_session() as db:
-            orig_flush = db.flush
-            flushed = {"n": 0}
+        from app.ml.models_runtime import PureNumpyModelRuntime
 
-            def _pg16_deactivate_mid_run(*args, **kwargs):
-                out = orig_flush(*args, **kwargs)
-                flushed["n"] += 1
-                if flushed["n"] == 1:
-                    with app_session() as db2:
-                        m2 = db2.get(MLModel, real_mod_id)
-                        m2.is_active = False
-                        m2.approval_status = "revoked"
-                        db2.commit()
-                return out
+        orig_predict = PureNumpyModelRuntime.predict_batch
+        revoked_mid = {"done": False}
 
-            db.flush = _pg16_deactivate_mid_run
-            try:
-                run_inference_for_job(
-                    db,
-                    job_id=rb_job_id,
-                    actor_user_id=uid,
-                    data_dir=data_root,
-                    models_root=models_root,
-                    model_id=real_mod_id,
-                )
-                raise AssertionError("Expected InferencePreconditionError on mid-run revocation")
-            except InferencePreconditionError as exc:
-                assert exc.code == "model_state_changed_during_inference"
+        def _pg16_revoke_during_predict(self, batch_rows):
+            if not revoked_mid["done"]:
+                revoked_mid["done"] = True
+                with app_session() as db2:
+                    m2 = db2.get(MLModel, real_mod_id)
+                    m2.is_active = False
+                    m2.approval_status = "revoked"
+                    db2.commit()
+            return orig_predict(self, batch_rows)
+
+        PureNumpyModelRuntime.predict_batch = _pg16_revoke_during_predict
+        try:
+            with app_session() as db:
+                try:
+                    run_inference_for_job(
+                        db,
+                        job_id=rb_job_id,
+                        actor_user_id=uid,
+                        data_dir=data_root,
+                        models_root=models_root,
+                        model_id=real_mod_id,
+                    )
+                    raise AssertionError("Expected InferencePreconditionError on mid-run revocation")
+                except InferencePreconditionError as exc:
+                    assert exc.code == "model_state_changed_during_inference"
+        finally:
+            PureNumpyModelRuntime.predict_batch = orig_predict
 
         with app_session() as db:
             rem_det = db.execute(
