@@ -53,3 +53,12 @@ Before finalizing `cybersentinel_core` code, **every feature must be verified ag
 3. **Epsilon-Safe Rates:** Resolve `duration == 0` / `Inf` / `NaN` consistently across all adapters with explicit zero-duration handling.
 4. **Unified Taxonomy Mapping:** Retain original label alongside normalized taxonomy (`BENIGN`, `RECONNAISSANCE`, `DOS_DDOS`, `BRUTE_FORCE`, `EXPLOIT_WEB`, `BOTNET_C2`, `EXFILTRATION`, `BACKDOOR_MALWARE`, `OTHER_ATTACK`).
 5. **Output:** Atomic Parquet + `manifest.json` (`row_count`, `class_counts`, `extractor_tool`, `feature_profile`, `missing_fields`, `sha256`).
+
+
+---
+
+## Issue D1 Dataset Preparation Pipeline (Implemented)
+
+- **Implementation (`backend/app/ml/dataset_prep.py`):** Offline preparation supports `ton_iot`, `unsw_nb15`, `cicids2017_clean`, and `cnes_parquet` CSV/Parquet files mapped deterministically onto the versioned CNES v1 contracts (`cnes_v1_minimal`, `cnes_v1_unidir`, `cnes_v1_rich_pcap`).
+- **Data Integrity & Limitations:** Missing required values or non-finite numbers are rejected explicitly (never silently zero-filled); exact duplicate flow fingerprints (`row_fingerprint`) are removed and reported alongside source file SHA-256 hashes and rejected/transformed counts in versioned preparation manifests.
+- **Public Dataset Availability Note:** Public benchmark datasets are not bundled in Git or downloaded automatically. All dataset ingestion, leakage-check, training, calibration, and serialization behaviors in D1 CI are verified against deterministic offline test fixtures rather than fabricated public benchmark metrics. Full cross-dataset benchmark runs require provisioning licensed local copies under `.gitignore`d paths.

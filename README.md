@@ -53,6 +53,14 @@ Offline-first, AI-assisted, explainable cybersecurity intelligence platform desi
 - **Hardened Runtime:** `network/sandbox/{Dockerfile,supervisor.py,entrypoint.sh,README.md}`, `network/zeek/offline.zeek`, `network/suricata/{suricata-offline.yaml,rules/local-mvp.rules}`.
 - **Migration:** `backend/alembic/versions/0004_packet_sandbox_metadata.py` (nullable sandbox provenance columns on `ingestion_jobs`).
 
+## Issue D1 — ML Detection Foundation (Implemented)
+
+- **Versioned CNES Feature Contracts (`packages/cybersentinel_core`):** `ModelFeatureContract`, `get_profile_feature_contract()`, `validate_contract_compatibility()`, `extract_model_feature_row()`, `normalize_attack_label()`, `AttackTaxonomy`, and `ModelApprovalStatus` across `cnes_v1_minimal`, `cnes_v1_unidir`, and `cnes_v1_rich_pcap` (missing required features fail explicitly; optional features preserve missingness indicators; zero silent zero-fill).
+- **Dataset Prep & Leakage Prevention (`backend/app/ml/{dataset_prep,splitting}.py`):** Supports `ton_iot`, `unsw_nb15`, `cicids2017_clean`, and `cnes_parquet` CSV/Parquet sources with source SHA-256 manifests, duplicate/malformed row rejection reporting, 4-way (`train` / `val` / `calib` / `test`) temporal+embargo and capture-group splits, and automated leakage checks.
+- **CPU-First Training & Safe Artifacts (`backend/app/ml/{models_runtime,serialization,evaluation,trainer}.py`):** Standalone offline CLI (`python -m app.ml.trainer`) training Logistic Regression, Random Forest (`n_jobs <= 2`), and benign-only Isolation Forest exported to SHA-256-verified pure-NumPy JSON format `cs_ml_json_v1` (zero `pickle`/`joblib` deserialization; `xgboost` omitted as optional/not installed). Only DB-`approved` active models with matching SHA-256 and feature contract load for inference.
+- **Real Parquet Inference & APIs (`backend/app/ml/inference.py`, `backend/app/api/{detections,models}.py`):** Transactional, idempotent inference over verified `events.parquet` with `ML_SUSPICIOUS_CLASSIFICATION`, `ANOMALY_REQUIRES_INVESTIGATION`, `OUT_OF_DISTRIBUTION`, and existing `CONFIRMED_RULE_MATCH` evidence tiers (never `PROBABILISTIC_FORECAST` in D1), RBAC + object-level authorization, audit logging, model approval/rollback (`POST /api/v1/models/{model_id}/approve|rollback`), and Alembic migration `0006_ml_detection_foundation`.
+- **Dataset & Scope Honesty:** Public benchmark datasets (`TON_IoT`, `UNSW-NB15`, cleaned `CICIDS2017`) are not bundled or auto-downloaded in the repo, so full benchmark evaluation runs remain pending local dataset provisioning. Advanced SHAP explanations (D2), episode correlation (D3), and short-horizon escalation forecasting (D4) remain future milestones.
+
 ## Security Notice
 
 - Never commit `.env`, credentials, raw PCAPs, or sensitive logs.

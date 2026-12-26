@@ -67,3 +67,31 @@ A model bundle may be marked `is_active = true` in `ml_models` only if:
 1. Run manifest contains complete `split_type`, `embargo_minutes`, `PR-AUC`, `FPR`, `ECE`, and CPU latency.
 2. Artifact SHA-256 matches `ml_models.artifact_sha256` (XGBoost JSON preferred).
 3. `known_limitations` and `feature_profile` (`cnes_v1_minimal` / `cnes_v1_unidir` / `cnes_v1_rich_pcap`) are explicitly documented.
+
+
+---
+
+## Issue D1 Implementation Notes (`backend/app/ml/`)
+
+### Implemented Baseline Stack & Artifacts
+- **Supervised Models:** Logistic Regression (`logistic_regression`) and Random Forest (`random_forest`), CPU-only with configurable `n_jobs` capped at `2` by default for 2C/4T 8 GB hosts. Probabilities are calibrated on the isolated `calib` split without touching `test`.
+- **Unsupervised Model:** Isolation Forest (`isolation_forest`), fitted strictly on benign training flows and tagged exclusively as `ANOMALY_REQUIRES_INVESTIGATION` (never merged directly with classifier probabilities or treated as confirmed attacks).
+- **XGBoost Status:** Excluded from mandatory D1 runtime dependencies because `xgboost` / `skl2onnx` / `skops` are not installed in the lean baseline environment.
+- **Safe Artifact Format (`cs_ml_json_v1`):** Models export deterministically to non-executable JSON (`model_artifact.json` + `model_card.json`) executed by `PureNumpyModelRuntime` (`backend/app/ml/models_runtime.py`). Loading refuses path traversal, missing artifacts, unapproved database states (`approval_status != 'approved'` or `is_active == False`), database SHA-256 mismatches, metadata mismatches, and feature schema/profile mismatches.
+
+### Reproducible Offline Training & Evaluation CLI
+```bash
+# Run offline training & evaluation outside FastAPI startup (never executes inside API startup):
+python -m app.ml.trainer \
+  --dataset-key ton_iot \
+  --sources path/to/ton_iot.csv \
+  --profile cnes_v1_minimal \
+  --split-strategy temporal_group \
+  --embargo-minutes 15 \
+  --version 1.0.0
+```
+Each run emits machine-readable JSON evaluation reports (precision, recall, F1, macro/weighted F1, PR-AUC, ROC-AUC, Brier, ECE, FPR, FPR@90%/95% recall, confusion matrix, per-family support, latency/throughput/RSS peak) and human-readable Markdown summaries, while distinguishing `experimental`, `validated`, and `approved` states.
+
+### Scope Boundaries
+- **D1:** Feature contracts, dataset prep, leakage-resistant splits, CPU baselines, safe artifact verification, real Parquet inference, and authenticated `/api/v1/detections` + `/api/v1/models` APIs.
+- **Deferred:** D2 SHAP explanations (`xai_explanations`), D3 episode correlation (`episodes`), and D4 `PROBABILISTIC_FORECAST` escalation (`escalation_scores`).
