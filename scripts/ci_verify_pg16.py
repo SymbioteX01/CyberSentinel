@@ -106,11 +106,11 @@ def main() -> None:
     cur0 = _run_alembic(["current"], env)
     assert cur0.returncode == 0, f"alembic current failed: {cur0.stderr}"
 
-    # 2. Fresh upgrade head (0001 -> ... -> 0007)
+    # 2. Fresh upgrade head (0001 -> ... -> 0008)
     up1 = _run_alembic(["upgrade", "head"], env)
     assert up1.returncode == 0, f"alembic upgrade head failed: {up1.stderr}"
     cur1 = _run_alembic(["current"], env)
-    assert "0007_xai_explanations_d2" in cur1.stdout
+    assert "0008_episode_correlation_d3" in cur1.stdout
 
     mig_eng = create_engine(mig_url, future=True)
     with mig_eng.connect() as conn:
@@ -729,6 +729,353 @@ def main() -> None:
             ).scalar_one()
             assert rem_xai == 0
 
+        # H. D3 PostgreSQL 16 episode correlation concurrency, constraints, reopen, and promotion idempotency
+        from datetime import UTC, datetime, timedelta
+
+        from app.ml.correlation import (
+            CorrelationConfig,
+            CorrelationError,
+            correlate_detections,
+            promote_episode_to_incident,
+            transition_episode_status,
+        )
+        from app.models.entities import (
+            Episode,
+            EpisodeDetection,
+            Incident,
+            IncidentEvidenceLink,
+        )
+        from cybersentinel_core import EpisodeStatus, EvidenceTier, FeatureProfile
+        from sqlalchemy import func, select
+
+        # Verify ck_episodes_status rejects invalid status
+        with app_session() as db:
+            bad_ep = Episode(
+                entity_ip="10.99.0.1",
+                window_start_utc=datetime.now(UTC),
+                window_end_utc=datetime.now(UTC),
+                attack_family="DOS_DDOS",
+                evidence_tier=EvidenceTier.ML_SUSPICIOUS_CLASSIFICATION.value,
+                status="bogus_status",
+            )
+            db.add(bad_ep)
+            try:
+                db.commit()
+                raise AssertionError("Expected IntegrityError for invalid episode status")
+            except IntegrityError:
+                db.rollback()
+
+        d3_job_id = uuid.uuid4()
+        t_d3 = datetime(2026, 6, 1, 10, 0, 0, tzinfo=UTC)
+        with app_session() as db:
+            d3_job = IngestionJob(
+                id=d3_job_id,
+                uploaded_by=uid,
+                original_filename_sanitized="pg16_d3.log",
+                source_format="zeek_json",
+                extractor_tool="zeek",
+                file_sha256=uuid.uuid4().hex * 2,
+                file_size_bytes=512,
+                storage_uri=f"quarantine/{d3_job_id}.bin",
+                parquet_uri=f"parquet/{d3_job_id}.parquet",
+                parquet_sha256=uuid.uuid4().hex * 2,
+                feature_profile=FeatureProfile.MINIMAL.value,
+                status="COMPLETED",
+                total_records=2,
+                parsed_records=2,
+                malformed_records=0,
+                completed_at=datetime.now(UTC),
+            )
+            db.add(d3_job)
+            db.flush()
+            fe_a = FlaggedEvent(
+                id=uuid.uuid4(),
+                ingestion_id=d3_job_id,
+                source_record_ref="zeek:d3_1",
+                ts_start_utc=t_d3,
+                src_ip="10.88.1.10",
+                dst_ip="192.168.88.20",
+                src_port=41001,
+                dst_port=443,
+                protocol="tcp",
+                direction="bidirectional",
+                is_unidirectional=False,
+                feature_profile=FeatureProfile.MINIMAL.value,
+                missing_features=[],
+                feature_summary={"duration_ms": 10.0},
+                protocol_meta={"src_ip_present": True, "dst_ip_present": True},
+            )
+            fe_b = FlaggedEvent(
+                id=uuid.uuid4(),
+                ingestion_id=d3_job_id,
+                source_record_ref="zeek:d3_2",
+                ts_start_utc=t_d3 + timedelta(seconds=30),
+                src_ip="10.88.1.10",
+                dst_ip="192.168.88.20",
+                src_port=41002,
+                dst_port=443,
+                protocol="tcp",
+                direction="bidirectional",
+                is_unidirectional=False,
+                feature_profile=FeatureProfile.MINIMAL.value,
+                missing_features=[],
+                feature_summary={"duration_ms": 15.0},
+                protocol_meta={"src_ip_present": True, "dst_ip_present": True},
+            )
+            db.add_all([fe_a, fe_b])
+            db.flush()
+            det_ids_d3 = []
+            for idx_det, (fe_obj, conf) in enumerate([(fe_a, 0.81), (fe_a, 0.91), (fe_b, 0.87)]):
+                d_row = Detection(
+                    id=uuid.uuid4(),
+                    ingestion_id=d3_job_id,
+                    event_id=fe_obj.id,
+                    model_id=None,
+                    model_version="v1",
+                    feature_profile=FeatureProfile.MINIMAL.value,
+                    evidence_tier=EvidenceTier.ML_SUSPICIOUS_CLASSIFICATION.value,
+                    predicted_label="DOS_DDOS",
+                    raw_score=conf,
+                    calibrated_confidence=conf,
+                    processing_status="completed",
+                    provenance_json={"pg16": idx_det},
+                )
+                db.add(d_row)
+                det_ids_d3.append(d_row.id)
+            db.commit()
+
+        def _conc_correlate(_idx: int) -> tuple[int, int, int]:
+            with app_session() as db:
+                res = correlate_detections(
+                    db,
+                    actor_user_id=uid,
+                    actor_role="analyst",
+                    config=CorrelationConfig(window_seconds=900, max_gap_seconds=300),
+                    job_id=d3_job_id,
+                )
+                return (
+                    res.detections_correlated,
+                    res.detections_skipped_already_correlated,
+                    res.episodes_created,
+                )
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            d3_conc_runs = list(pool.map(_conc_correlate, range(4)))
+        assert sum(r[0] for r in d3_conc_runs) == 3
+        assert sum(r[2] for r in d3_conc_runs) == 1
+
+        with app_session() as db:
+            d3_ep = db.execute(
+                select(Episode)
+                .join(EpisodeDetection, EpisodeDetection.episode_id == Episode.id)
+                .where(EpisodeDetection.detection_id.in_(det_ids_d3))
+                .limit(1)
+            ).scalar_one()
+            d3_ep_id = d3_ep.id
+            assert d3_ep.detection_count == 3
+            assert d3_ep.flow_count == 2
+            assert d3_ep.duplicate_event_count == 1
+            assert d3_ep.status == EpisodeStatus.ACTIVE.value
+
+            # Verify uq_episode_detections_detection_id rejects duplicate link
+            dup_link = EpisodeDetection(
+                episode_id=d3_ep_id,
+                detection_id=det_ids_d3[0],
+                correlation_reason="duplicate_test",
+                matched_criteria_json={},
+                is_duplicate_event=False,
+            )
+            db.add(dup_link)
+            try:
+                db.commit()
+                raise AssertionError("Expected IntegrityError for uq_episode_detections_detection_id")
+            except IntegrityError:
+                db.rollback()
+
+            # Quiescent -> new correlated detection auto-reopens on PG16
+            owner_user = db.get(User, uid)
+            transition_episode_status(
+                db,
+                episode_id=d3_ep_id,
+                target_status=EpisodeStatus.QUIESCENT.value,
+                actor_user=owner_user,
+                reason="pg16 quiescent test",
+            )
+            fe_c = FlaggedEvent(
+                id=uuid.uuid4(),
+                ingestion_id=d3_job_id,
+                source_record_ref="zeek:d3_3",
+                ts_start_utc=t_d3 + timedelta(seconds=90),
+                src_ip="10.88.1.10",
+                dst_ip="192.168.88.20",
+                src_port=41003,
+                dst_port=443,
+                protocol="tcp",
+                direction="bidirectional",
+                is_unidirectional=False,
+                feature_profile=FeatureProfile.MINIMAL.value,
+                missing_features=[],
+                feature_summary={"duration_ms": 18.0},
+                protocol_meta={"src_ip_present": True, "dst_ip_present": True},
+            )
+            db.add(fe_c)
+            db.flush()
+            d_reopen = Detection(
+                id=uuid.uuid4(),
+                ingestion_id=d3_job_id,
+                event_id=fe_c.id,
+                model_id=None,
+                model_version="v1",
+                feature_profile=FeatureProfile.MINIMAL.value,
+                evidence_tier=EvidenceTier.ML_SUSPICIOUS_CLASSIFICATION.value,
+                predicted_label="DOS_DDOS",
+                raw_score=0.93,
+                calibrated_confidence=0.93,
+                processing_status="completed",
+                provenance_json={"pg16": "reopen"},
+            )
+            db.add(d_reopen)
+            db.commit()
+
+            reopen_res = correlate_detections(
+                db,
+                actor_user_id=uid,
+                actor_role="analyst",
+                job_id=d3_job_id,
+            )
+            assert reopen_res.episodes_reopened == 1
+            db.refresh(d3_ep)
+            assert d3_ep.status == EpisodeStatus.ACTIVE.value
+            assert d3_ep.reopen_count == 1
+
+        # Concurrent incident promotion must create strictly ONE Incident & ONE EvidenceLink
+        def _conc_promote(_idx: int) -> tuple[str, bool]:
+            with app_session() as db:
+                actor = db.get(User, uid)
+                inc, replay = promote_episode_to_incident(db, episode_id=d3_ep_id, actor_user=actor)
+                return str(inc.id), replay
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            d3_promotes = list(pool.map(_conc_promote, range(4)))
+        assert len({p[0] for p in d3_promotes}) == 1
+        assert sum(1 for _, replay in d3_promotes if not replay) == 1
+        assert sum(1 for _, replay in d3_promotes if replay) == 3
+        with app_session() as db:
+            inc_uuid = uuid.UUID(d3_promotes[0][0])
+            assert db.execute(select(func.count(Incident.id)).where(Incident.id == inc_uuid)).scalar_one() == 1
+            assert (
+                db.execute(
+                    select(func.count(IncidentEvidenceLink.id)).where(
+                        IncidentEvidenceLink.incident_id == inc_uuid
+                    )
+                ).scalar_one()
+                == 1
+            )
+
+        # AB-BA reversed-key-order multi-key batch correlation concurrency check (deadlock-free)
+        abba_job1 = uuid.uuid4()
+        abba_job2 = uuid.uuid4()
+        t_abba = datetime(2026, 6, 1, 11, 0, 0, tzinfo=UTC)
+        with app_session() as db:
+            for jid, suffix, order_ips in [
+                (abba_job1, "1", ["10.70.0.1", "10.70.0.2"]),
+                (abba_job2, "2", ["10.70.0.2", "10.70.0.1"]),
+            ]:
+                db.add(
+                    IngestionJob(
+                        id=jid,
+                        uploaded_by=uid,
+                        original_filename_sanitized=f"abba_{suffix}.log",
+                        source_format="zeek_json",
+                        extractor_tool="zeek",
+                        file_sha256=uuid.uuid4().hex * 2,
+                        file_size_bytes=256,
+                        storage_uri=f"quarantine/{jid}.bin",
+                        feature_profile=FeatureProfile.MINIMAL.value,
+                        status="COMPLETED",
+                        total_records=2,
+                        parsed_records=2,
+                        malformed_records=0,
+                        completed_at=datetime.now(UTC),
+                    )
+                )
+                db.flush()
+                for idx_e, sip in enumerate(order_ips):
+                    fe_ab = FlaggedEvent(
+                        id=uuid.uuid4(),
+                        ingestion_id=jid,
+                        source_record_ref=f"zeek:abba_{suffix}_{idx_e}",
+                        ts_start_utc=t_abba + timedelta(seconds=idx_e * 5),
+                        src_ip=sip,
+                        dst_ip="192.168.70.10",
+                        src_port=45000 + idx_e,
+                        dst_port=443,
+                        protocol="tcp",
+                        direction="bidirectional",
+                        is_unidirectional=False,
+                        feature_profile=FeatureProfile.MINIMAL.value,
+                        missing_features=[],
+                        feature_summary={"duration_ms": 12.0},
+                        protocol_meta={"src_ip_present": True, "dst_ip_present": True},
+                    )
+                    db.add(fe_ab)
+                    db.flush()
+                    db.add(
+                        Detection(
+                            id=uuid.uuid4(),
+                            ingestion_id=jid,
+                            event_id=fe_ab.id,
+                            model_id=None,
+                            model_version="v1",
+                            feature_profile=FeatureProfile.MINIMAL.value,
+                            evidence_tier=EvidenceTier.ML_SUSPICIOUS_CLASSIFICATION.value,
+                            predicted_label="DOS_DDOS",
+                            raw_score=0.90,
+                            calibrated_confidence=0.90,
+                            processing_status="completed",
+                            provenance_json={"abba": suffix},
+                        )
+                    )
+            db.commit()
+
+        def _corr_abba(target_jid: uuid.UUID) -> int:
+            with app_session() as db:
+                res = correlate_detections(
+                    db,
+                    actor_user_id=uid,
+                    actor_role="analyst",
+                    job_id=target_jid,
+                )
+                return res.detections_correlated
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            abba_counts = list(pool.map(_corr_abba, [abba_job1, abba_job2]))
+        assert sum(abba_counts) == 4
+
+        # Concurrent status updates + post-D3 hash-chained audit verification
+        def _conc_status(idx_s: int) -> str:
+            with app_session() as db:
+                actor = db.get(User, uid)
+                target = EpisodeStatus.QUIESCENT.value if idx_s % 2 == 0 else EpisodeStatus.CLOSED.value
+                try:
+                    ep_out = transition_episode_status(
+                        db,
+                        episode_id=d3_ep_id,
+                        target_status=target,
+                        actor_user=actor,
+                        reason=f"conc status {idx_s}",
+                    )
+                    return ep_out.status
+                except CorrelationError as exc:
+                    return exc.code
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            d3_status_conc = list(pool.map(_conc_status, range(2)))
+
+        with app_session() as db:
+            d3_chain_ok, d3_chain_total, d3_broken_id = verify_audit_chain(db)
+            assert d3_chain_ok, f"Post-D3 audit chain broken at {d3_broken_id} ({d3_chain_total} rows)"
+
     mig_eng.dispose()
     app_eng.dispose()
 
@@ -754,6 +1101,13 @@ def main() -> None:
         "ml_pg16_mid_run_revocation_zero_partial": True,
         "xai_pg16_concurrent_explanations": conc_xai,
         "xai_pg16_mid_run_revocation_zero_partial": True,
+        "d3_pg16_concurrent_correlation": d3_conc_runs,
+        "d3_pg16_abba_multikey_correlation": abba_counts,
+        "d3_pg16_quiescent_reopen": True,
+        "d3_pg16_concurrent_promotion": d3_promotes,
+        "d3_pg16_concurrent_status": d3_status_conc,
+        "d3_pg16_post_audit_chain_valid": d3_chain_ok,
+        "d3_pg16_post_audit_chain_total": d3_chain_total,
     }
     (out_dir / "pg16_verification_report.json").write_text(
         json.dumps(report, indent=2), encoding="utf-8"

@@ -93,3 +93,12 @@ class ExplanationStatus(StrEnum):
 
     COMPLETED = "completed"
     COMPLETED_WITH_OOD_WARNING = "completed_with_ood_warning"
+
+
+class EpisodeStatus(StrEnum):
+    """Explicit lifecycle states for correlated security episodes."""
+
+    OPEN = "open"
+    ACTIVE = "active"
+    QUIESCENT = "quiescent"
+    CLOSED = "closed"

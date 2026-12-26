@@ -266,8 +266,9 @@ def test_attack_taxonomy_normalization_and_approval_enum():
     assert normalize_attack_label("nan") is None
     assert normalize_attack_label(None) is None
     assert ModelApprovalStatus.APPROVED.value == "approved"
-    from cybersentinel_core import ExplainerType, ExplanationStatus
+    from cybersentinel_core import EpisodeStatus, ExplainerType, ExplanationStatus
 
     assert ExplainerType.SHAP_LINEAR.value == "shap_linear"
     assert ExplainerType.SHAP_TREE.value == "shap_tree"
     assert ExplanationStatus.COMPLETED_WITH_OOD_WARNING.value == "completed_with_ood_warning"
+    assert {s.value for s in EpisodeStatus} == {"open", "active", "quiescent", "closed"}

@@ -71,6 +71,14 @@ Offline-first, AI-assisted, explainable cybersecurity intelligence platform desi
 - **Authenticated XAI APIs (`backend/app/api/explanations.py`):** `POST /api/v1/explanations/run/{detection_id}`, `GET /api/v1/explanations`, `GET /api/v1/explanations/by-detection/{detection_id}`, and `GET /api/v1/explanations/{explanation_id}` with RBAC, analyst job-ownership checks, pre-commit model lock re-verification, idempotent concurrency, and IP-free audit logging.
 - **Future Milestones:** Episode correlation/deduplication (**D3**) and short-horizon escalation forecasting (`PROBABILISTIC_FORECAST`, **D4**) remain deferred.
 
+## Issue D3 — Episode Correlation & Alert Deduplication (Implemented)
+
+- **Deterministic Multi-Factor Engine (`backend/app/ml/correlation.py`, `d3_corr_v1`):** Transforms raw individual `Detection` rows into explainable `Episode` groups strictly keyed on `(owner_id, src_ip, dst_ip, protocol, dst_port_or_wildcard, category_key)` with bounded sliding `window_seconds` (`60..86400`, default `900`) and `max_gap_seconds` (`30..3600`, default `300`) — never merging on `src_ip` alone or missing-IP sentinels (`0.0.0.0`), and isolating tenants across `owner_id`.
+- **Alert Deduplication & Epistemic Separation:** Multi-model detections flagging the same `FlaggedEvent` increment `detection_count` and `duplicate_event_count` (`is_duplicate_event=True`) without inflating unique `flow_count`. Keeps `max_detection_confidence`, structural `correlation_strength`, deterministic `severity`, and `incident_confirmed` strictly separate.
+- **Explicit Lifecycle & Governance (`0008_episode_correlation_d3`):** Implements `open -> active -> quiescent -> closed` (preserving the 22-table invariant), automatic reopening `quiescent -> active` on newly correlated evidence within window, `closed` immunity from auto-correlation, admin-only `closed -> open` reopening with mandatory reason, PostgreSQL per-key advisory locking (`pg_advisory_xact_lock`) + `FOR UPDATE` + `uq_episode_detections_detection_id`, and idempotent human-initiated incident promotion (`POST /api/v1/episodes/{episode_id}/promote-incident`).
+- **Authenticated Episode APIs (`backend/app/api/episodes.py`):** `POST /api/v1/episodes/correlate`, `GET /api/v1/episodes`, `GET /api/v1/episodes/{episode_id}`, `GET /api/v1/episodes/{episode_id}/detections`, `GET /api/v1/episodes/{episode_id}/timeline`, `POST /api/v1/episodes/{episode_id}/status`, and `POST /api/v1/episodes/{episode_id}/promote-incident` with RBAC and analyst job-ownership isolation.
+- **Future Milestone:** Short-horizon probabilistic escalation forecasting (`PROBABILISTIC_FORECAST`, **D4**) remains deferred.
+
 ## Security Notice
 
 - Never commit `.env`, credentials, raw PCAPs, or sensitive logs.
