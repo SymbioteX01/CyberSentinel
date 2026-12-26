@@ -372,12 +372,54 @@ class XAIExplanation(Base):
     detection_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("detections.id", ondelete="CASCADE"), unique=True, nullable=False
     )
+    ingestion_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("ingestion_jobs.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    model_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("ml_models.id", ondelete="SET NULL"), nullable=True
+    )
+    model_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    model_artifact_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    feature_schema_version: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="cnes_v1"
+    )
+    feature_profile: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    explanation_schema_version: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="xai_v1"
+    )
     explainer_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    explanation_method: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    explanation_version: Mapped[str] = mapped_column(String(32), nullable=False, default="1.0.0")
+    output_space: Mapped[str] = mapped_column(String(32), nullable=False, default="raw_log_odds")
     base_value: Mapped[float | None] = mapped_column(Float, nullable=True)
+    model_output: Mapped[float | None] = mapped_column(Float, nullable=True)
     top_features: Mapped[list] = mapped_column(JSONBCompat(), nullable=False, default=list)
+    feature_values_json: Mapped[dict] = mapped_column(JSONBCompat(), nullable=False, default=dict)
     missing_evidence: Mapped[list] = mapped_column(JSONBCompat(), nullable=False, default=list)
     calibration_notes: Mapped[str] = mapped_column(Text, nullable=False, default="")
-    computed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
+    limitations_json: Mapped[list] = mapped_column(JSONBCompat(), nullable=False, default=list)
+    provenance_json: Mapped[dict] = mapped_column(JSONBCompat(), nullable=False, default=dict)
+    explanation_status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="completed"
+    )
+    computed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, index=True
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "explainer_type IN ('shap_linear', 'shap_tree', 'rule_trace')",
+            name="ck_xai_explainer_type",
+        ),
+        CheckConstraint(
+            "explanation_status IN ('completed', 'completed_with_ood_warning')",
+            name="ck_xai_explanation_status",
+        ),
+        CheckConstraint(
+            "output_space IN ('raw_log_odds', 'raw_probability')",
+            name="ck_xai_output_space",
+        ),
+    )
 
 
 class Episode(Base):

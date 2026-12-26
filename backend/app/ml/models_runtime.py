@@ -151,6 +151,23 @@ class FittedPreprocessor:
         names.extend(self.boolean_features)
         return tuple(names)
 
+    @property
+    def canonical_feature_column_groups(self) -> list[tuple[str, tuple[int, ...]]]:
+        """Map each canonical CNES feature (in contract order) to its transformed column indices."""
+        mapping: dict[str, tuple[int, ...]] = {}
+        idx = 0
+        for col in self.numeric_features:
+            mapping[col] = (idx,)
+            idx += 1
+        for col in self.categorical_features:
+            n_cats = len(self.categorical_vocab[col])
+            mapping[col] = tuple(range(idx, idx + n_cats))
+            idx += n_cats
+        for col in self.boolean_features:
+            mapping[col] = (idx,)
+            idx += 1
+        return [(f, mapping[f]) for f in self.feature_names]
+
     def transform_dataframe(self, df: pd.DataFrame) -> np.ndarray:
         """Transform DataFrame into standardized float32 matrix in canonical feature order."""
         num_arr = df[list(self.numeric_features)].to_numpy(dtype=np.float64)
@@ -312,6 +329,7 @@ def _export_sklearn_tree(tree_obj: Any) -> dict[str, Any]:
         "feature": [int(x) for x in tree_obj.feature],
         "threshold": [float(x) for x in tree_obj.threshold],
         "n_node_samples": [int(x) for x in tree_obj.n_node_samples],
+        "weighted_n_node_samples": [float(x) for x in tree_obj.weighted_n_node_samples],
         "value": val_2d,
     }
 
@@ -397,6 +415,7 @@ def train_logistic_regression_artifact(
             "coef": [float(x) for x in clf.coef_[0]],
             "intercept": float(clf.intercept_[0]),
         },
+        "training_background_mean": [float(x) for x in np.mean(X_train.astype(np.float64), axis=0)],
         "random_state": random_state,
     }
 
@@ -571,11 +590,13 @@ class PureNumpyModelRuntime:
     def contract(self) -> ModelFeatureContract:
         return get_profile_feature_contract(self.profile)
 
-    def _predict_logreg_raw(self, X: np.ndarray) -> np.ndarray:
+    def predict_logreg_logits(self, X: np.ndarray) -> np.ndarray:
         coef = np.asarray(self.artifact["weights"]["coef"], dtype=np.float64)
         intercept = float(self.artifact["weights"]["intercept"])
-        logits = X.astype(np.float64) @ coef + intercept
-        logits = np.clip(logits, -40.0, 40.0)
+        return X.astype(np.float64) @ coef + intercept
+
+    def _predict_logreg_raw(self, X: np.ndarray) -> np.ndarray:
+        logits = np.clip(self.predict_logreg_logits(X), -40.0, 40.0)
         return 1.0 / (1.0 + np.exp(-logits))
 
     def _predict_rf_raw(self, X: np.ndarray) -> np.ndarray:

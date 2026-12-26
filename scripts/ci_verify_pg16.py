@@ -106,11 +106,11 @@ def main() -> None:
     cur0 = _run_alembic(["current"], env)
     assert cur0.returncode == 0, f"alembic current failed: {cur0.stderr}"
 
-    # 2. Fresh upgrade head (0001 -> ... -> 0006)
+    # 2. Fresh upgrade head (0001 -> ... -> 0007)
     up1 = _run_alembic(["upgrade", "head"], env)
     assert up1.returncode == 0, f"alembic upgrade head failed: {up1.stderr}"
     cur1 = _run_alembic(["current"], env)
-    assert "0006_ml_detection_foundation" in cur1.stdout
+    assert "0007_xai_explanations_d2" in cur1.stdout
 
     mig_eng = create_engine(mig_url, future=True)
     with mig_eng.connect() as conn:
@@ -627,6 +627,108 @@ def main() -> None:
             ).scalar_one()
             assert rem_det == 0 and rem_fe == 0
 
+        # G. D2 PostgreSQL 16 SHAP explanation concurrency, constraint, and mid-run revocation checks
+        # Re-approve real_mod_id and score inf_job_id's already-scored or fresh job cleanly
+        with app_session() as db:
+            m_re = db.get(MLModel, real_mod_id)
+            m_re.approval_status = "approved"
+            m_re.is_active = True
+            db.commit()
+
+        from app.ml.explainer import (
+            ExplanationPreconditionError,
+            explain_detection,
+        )
+        from app.models.entities import XAIExplanation
+
+        with app_session() as db:
+            det_id_pg16 = db.execute(
+                text("SELECT id FROM detections WHERE ingestion_id = :jid LIMIT 1"),
+                {"jid": inf_job_id},
+            ).scalar_one()
+
+        def _conc_explain(_idx: int) -> tuple[bool, str]:
+            with app_session() as db:
+                res = explain_detection(
+                    db,
+                    detection_id=det_id_pg16,
+                    actor_user_id=uid,
+                    models_root=models_root,
+                )
+                return res.idempotent_replay, str(res.explanation.id)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            conc_xai = list(pool.map(_conc_explain, range(4)))
+        assert sum(1 for rep, _ in conc_xai if not rep) == 1
+        assert len({eid for _, eid in conc_xai}) == 1
+
+        # Invalid xai_explanations CHECK constraints rejected by PG16
+        with app_session() as db:
+            try:
+                db.add(
+                    XAIExplanation(
+                        detection_id=det_id_pg16,
+                        explainer_type="invalid_explainer",
+                        explanation_status="completed",
+                        output_space="raw_log_odds",
+                    )
+                )
+                db.commit()
+                raise AssertionError("Expected IntegrityError for invalid explainer_type")
+            except IntegrityError:
+                db.rollback()
+
+        # Run a second RF detection on rb_job_id then simulate mid-explanation model revocation on PG16
+        with app_session() as db:
+            s_rb = run_inference_for_job(
+                db,
+                job_id=rb_job_id,
+                actor_user_id=uid,
+                data_dir=data_root,
+                models_root=models_root,
+                model_id=real_mod_id,
+            )
+            rb_det_id = uuid.UUID(s_rb.detection_ids[0])
+
+        import app.ml.explainer as pg_explainer
+
+        orig_tree_fn = pg_explainer.explain_tree_shap
+        pg_revoked = {"done": False}
+
+        def _pg16_revoke_during_xai(rt, feats, timeout_seconds=5.0):
+            out = orig_tree_fn(rt, feats, timeout_seconds=timeout_seconds)
+            if not pg_revoked["done"]:
+                pg_revoked["done"] = True
+                with app_session() as db2:
+                    m2 = db2.get(MLModel, real_mod_id)
+                    m2.is_active = False
+                    m2.approval_status = "revoked"
+                    db2.commit()
+            return out
+
+        pg_explainer.explain_tree_shap = _pg16_revoke_during_xai
+        try:
+            with app_session() as db:
+                try:
+                    explain_detection(
+                        db,
+                        detection_id=rb_det_id,
+                        actor_user_id=uid,
+                        models_root=models_root,
+                    )
+                    raise AssertionError("Expected ExplanationPreconditionError on mid-run revocation")
+                except ExplanationPreconditionError as exc:
+                    assert exc.code == "model_state_changed_during_explanation"
+        finally:
+            pg_explainer.explain_tree_shap = orig_tree_fn
+
+        with app_session() as db:
+            rem_xai = db.execute(
+                text("SELECT COUNT(*) FROM xai_explanations WHERE detection_id = :did"),
+                {"did": rb_det_id},
+            ).scalar_one()
+            assert rem_xai == 0
+
     mig_eng.dispose()
     app_eng.dispose()
 
@@ -650,6 +752,8 @@ def main() -> None:
         "ml_detection_duplicate_prevention": det_conc,
         "ml_pg16_concurrent_inference": conc_runs,
         "ml_pg16_mid_run_revocation_zero_partial": True,
+        "xai_pg16_concurrent_explanations": conc_xai,
+        "xai_pg16_mid_run_revocation_zero_partial": True,
     }
     (out_dir / "pg16_verification_report.json").write_text(
         json.dumps(report, indent=2), encoding="utf-8"

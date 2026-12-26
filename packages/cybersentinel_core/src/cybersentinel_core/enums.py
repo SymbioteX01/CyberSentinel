@@ -78,3 +78,18 @@ class ModelApprovalStatus(StrEnum):
     APPROVED = "approved"
     DEPRECATED = "deprecated"
     REVOKED = "revoked"
+
+
+class ExplainerType(StrEnum):
+    """Deterministic D2 explanation methodologies grounded in model structure."""
+
+    SHAP_LINEAR = "shap_linear"
+    SHAP_TREE = "shap_tree"
+    RULE_TRACE = "rule_trace"
+
+
+class ExplanationStatus(StrEnum):
+    """Processing and uncertainty status for persisted explanations."""
+
+    COMPLETED = "completed"
+    COMPLETED_WITH_OOD_WARNING = "completed_with_ood_warning"
