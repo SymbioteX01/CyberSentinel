@@ -36,6 +36,23 @@ BINARY_SUSPICIOUS_LABEL = "SUSPICIOUS"
 BENIGN_LABEL = "BENIGN"
 
 
+def _coerce_bool_scalar(raw: Any) -> bool:
+    if isinstance(raw, (bool, np.bool_)):
+        return bool(raw)
+    if isinstance(raw, (int, float, np.integer, np.floating)) and not isinstance(raw, (bool, np.bool_)):
+        fval = float(raw)
+        if not math.isfinite(fval):
+            raise ValueError("Non-finite boolean input")
+        return fval != 0.0
+    if isinstance(raw, str):
+        s = raw.strip().lower()
+        if s in {"1", "true", "yes"}:
+            return True
+        if s in {"0", "false", "no"}:
+            return False
+    raise ValueError(f"Invalid boolean feature value: {raw!r}")
+
+
 def _average_path_length_vec(n_samples: np.ndarray) -> np.ndarray:
     """Exact Liu et al. average path length c(n) matching scikit-learn IsolationForest."""
     arr = np.asarray(n_samples, dtype=np.float64)
@@ -153,7 +170,10 @@ class FittedPreprocessor:
             parts.append(one_hot)
 
         for col in self.boolean_features:
-            b_arr = df[col].astype(bool).to_numpy(dtype=np.float64).reshape(-1, 1)
+            b_arr = np.asarray(
+                [1.0 if _coerce_bool_scalar(v) else 0.0 for v in df[col].tolist()],
+                dtype=np.float64,
+            ).reshape(-1, 1)
             parts.append(b_arr)
 
         return np.hstack(parts).astype(np.float32)
@@ -166,7 +186,15 @@ class FittedPreprocessor:
 
         num_mat = np.empty((n, len(self.numeric_features)), dtype=np.float64)
         for j, col in enumerate(self.numeric_features):
-            num_mat[:, j] = [float(r[col]) for r in rows]
+            col_vals: list[float] = []
+            for r in rows:
+                if col not in r or r[col] is None or isinstance(r[col], (bool, np.bool_)):
+                    raise ValueError(f"Missing or invalid required numeric feature '{col}'")
+                val = float(r[col])
+                if not math.isfinite(val):
+                    raise ValueError(f"Non-finite value for numeric feature '{col}': {val}")
+                col_vals.append(val)
+            num_mat[:, j] = col_vals
 
         mean = np.asarray(self.numeric_mean, dtype=np.float64)
         scale = np.asarray(self.numeric_scale, dtype=np.float64)
@@ -183,9 +211,10 @@ class FittedPreprocessor:
             parts.append(one_hot)
 
         for col in self.boolean_features:
-            b_col = np.asarray([1.0 if bool(r[col]) else 0.0 for r in rows], dtype=np.float64).reshape(
-                -1, 1
-            )
+            b_col = np.asarray(
+                [1.0 if _coerce_bool_scalar(r[col]) else 0.0 for r in rows],
+                dtype=np.float64,
+            ).reshape(-1, 1)
             parts.append(b_col)
 
         return np.hstack(parts).astype(np.float32)
@@ -219,13 +248,16 @@ class FittedPreprocessor:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> FittedPreprocessor:
+        schema_ver = data.get("schema_version")
+        if not schema_ver or not isinstance(schema_ver, str):
+            raise ValueError("Preprocessor metadata must explicitly declare non-empty schema_version")
         profile = FeatureProfile(data["profile"])
         contract = get_profile_feature_contract(profile)
         validate_contract_compatibility(
             expected_schema_version=FEATURE_SCHEMA_VERSION,
             expected_profile=profile,
             expected_feature_names=data["feature_names"],
-            actual_schema_version=data.get("schema_version"),
+            actual_schema_version=schema_ver,
             actual_feature_names=list(contract.feature_names),
         )
         return cls(
@@ -337,6 +369,8 @@ def train_logistic_regression_artifact(
         random_state=random_state,
     )
     clf.fit(X_train, y_train)
+    if list(clf.classes_) != [0, 1]:
+        raise ValueError(f"Expected binary classes [0, 1], got {list(clf.classes_)}")
 
     X_calib = preprocessor.transform_dataframe(calib_df)
     y_calib = _binary_target(calib_df)
@@ -393,6 +427,8 @@ def train_random_forest_artifact(
         random_state=random_state,
     )
     clf.fit(X_train, y_train)
+    if list(clf.classes_) != [0, 1]:
+        raise ValueError(f"Expected binary classes [0, 1], got {list(clf.classes_)}")
 
     X_calib = preprocessor.transform_dataframe(calib_df)
     y_calib = _binary_target(calib_df)

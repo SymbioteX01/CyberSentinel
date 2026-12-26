@@ -17,7 +17,6 @@ from pathlib import Path
 from typing import Any
 
 from cybersentinel_core import (
-    FEATURE_SCHEMA_VERSION,
     FeatureCompatibilityError,
     ModelApprovalStatus,
     validate_contract_compatibility,
@@ -52,14 +51,18 @@ def resolve_safe_artifact_path(models_root: str | Path, artifact_uri: str) -> Pa
     if not m or ".." in artifact_uri:
         raise ArtifactSecurityError("unsafe_artifact_path", "Artifact URI violates strict layout rules")
 
-    root = Path(models_root).resolve()
+    root_raw = Path(models_root)
+    if root_raw.is_symlink():
+        raise ArtifactSecurityError("symlink_forbidden", "Symlinks are forbidden for models root")
+    root = root_raw.resolve()
     name, version = m.group(1), m.group(2)
     validate_slug(name, "model_name")
     validate_slug(version, "model_version")
 
-    model_dir = root / name / version
+    name_dir = root / name
+    model_dir = name_dir / version
     artifact_path = model_dir / "model_artifact.json"
-    if model_dir.is_symlink() or artifact_path.is_symlink():
+    if name_dir.is_symlink() or model_dir.is_symlink() or artifact_path.is_symlink():
         raise ArtifactSecurityError("symlink_forbidden", "Symlinks are forbidden in model store")
 
     resolved = artifact_path.resolve()
@@ -91,7 +94,11 @@ def save_model_artifact(
 
     target_dir = root / name / version
     target_dir.mkdir(parents=True, exist_ok=True)
-    if target_dir.is_symlink() or not target_dir.resolve().is_relative_to(root):
+    if (
+        (root / name).is_symlink()
+        or target_dir.is_symlink()
+        or not target_dir.resolve().is_relative_to(root)
+    ):
         raise ArtifactSecurityError("unsafe_artifact_path", "Model directory escapes models root")
 
     artifact_path = target_dir / "model_artifact.json"
@@ -160,19 +167,38 @@ def verify_and_load_model_runtime(
     ):
         raise ArtifactSecurityError("metadata_mismatch", "Artifact algorithm/task mismatches DB row")
 
-    runtime = PureNumpyModelRuntime(payload)
+    if not model_record.feature_schema_version or not payload.get("feature_schema_version"):
+        raise ArtifactSecurityError(
+            "schema_version_missing",
+            "Model DB record and artifact payload must both declare feature_schema_version",
+        )
+    if not payload.get("feature_profile") or not payload.get("feature_names"):
+        raise ArtifactSecurityError(
+            "schema_contract_missing",
+            "Artifact payload must explicitly declare feature_profile and feature_names",
+        )
 
     try:
+        runtime = PureNumpyModelRuntime(payload)
         validate_contract_compatibility(
-            expected_schema_version=model_record.feature_schema_version or FEATURE_SCHEMA_VERSION,
+            expected_schema_version=model_record.feature_schema_version,
             expected_profile=runtime.profile,
             expected_feature_names=runtime.feature_names,
-            actual_schema_version=payload.get("feature_schema_version"),
+            actual_schema_version=str(payload["feature_schema_version"]),
+            actual_profile=str(payload["feature_profile"]),
+            actual_feature_names=list(payload["feature_names"]),
+        )
+        validate_contract_compatibility(
+            expected_schema_version=model_record.feature_schema_version,
+            expected_profile=runtime.profile,
+            expected_feature_names=runtime.feature_names,
+            actual_schema_version=runtime.schema_version,
             actual_profile=model_record.feature_profile,
             actual_feature_names=model_record.feature_names_json or list(runtime.feature_names),
         )
-    except FeatureCompatibilityError as exc:
-        raise ArtifactSecurityError(exc.reason, str(exc)) from exc
+    except (FeatureCompatibilityError, KeyError, TypeError, ValueError) as exc:
+        code = getattr(exc, "reason", None) or getattr(exc, "code", "schema_compatibility_mismatch")
+        raise ArtifactSecurityError(code, str(exc)) from exc
     return runtime
 
 
