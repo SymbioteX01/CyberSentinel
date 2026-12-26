@@ -426,16 +426,52 @@ class Episode(Base):
     __tablename__ = "episodes"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
+    owner_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
+    correlation_key: Mapped[str] = mapped_column(
+        String(128), nullable=False, default="", index=True
+    )
     entity_ip: Mapped[str] = mapped_column(IPAddress(), nullable=False, index=True)
+    dst_ip: Mapped[str | None] = mapped_column(IPAddress(), nullable=True)
+    dst_port: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    protocol: Mapped[str] = mapped_column(String(16), nullable=False, default="unknown")
     window_start_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
     window_end_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     attack_family: Mapped[str] = mapped_column(String(64), nullable=False)
     evidence_tier: Mapped[str] = mapped_column(String(40), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="open", index=True)
+    severity: Mapped[str] = mapped_column(String(16), nullable=False, default="low")
     max_confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    correlation_strength: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     flow_count: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    detection_count: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    duplicate_event_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    reopen_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    incident_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("incidents.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    correlation_summary_json: Mapped[dict] = mapped_column(JSONBCompat(), nullable=False, default=dict)
+    timeline_json: Mapped[list] = mapped_column(JSONBCompat(), nullable=False, default=list)
     is_allowlisted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     suppressed_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
+    )
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('open', 'active', 'quiescent', 'closed')",
+            name="ck_episodes_status",
+        ),
+        CheckConstraint(
+            "severity IN ('critical', 'high', 'medium', 'low', 'info')",
+            name="ck_episodes_severity",
+        ),
+        Index("ix_episodes_key_status_window", "correlation_key", "status", "window_end_utc"),
+    )
 
 
 class EpisodeDetection(Base):
@@ -446,6 +482,14 @@ class EpisodeDetection(Base):
     )
     detection_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("detections.id", ondelete="CASCADE"), primary_key=True
+    )
+    correlation_reason: Mapped[str] = mapped_column(String(256), nullable=False, default="")
+    matched_criteria_json: Mapped[dict] = mapped_column(JSONBCompat(), nullable=False, default=dict)
+    is_duplicate_event: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    linked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("detection_id", name="uq_episode_detections_detection_id"),
     )
 
 
