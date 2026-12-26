@@ -18,6 +18,7 @@ Architectural & epistemic invariants:
 from __future__ import annotations
 
 import hashlib
+import math
 import secrets
 import uuid
 from dataclasses import dataclass, field
@@ -42,6 +43,13 @@ from app.models.entities import (
 from app.services.audit import write_audit_event
 
 CORRELATION_ENGINE_VERSION = "d3_corr_v1"
+_SEVERITY_RANK: dict[str, int] = {
+    "info": 0,
+    "low": 1,
+    "medium": 2,
+    "high": 3,
+    "critical": 4,
+}
 
 ALLOWED_EPISODE_TRANSITIONS: dict[str, frozenset[str]] = {
     EpisodeStatus.OPEN.value: frozenset(
@@ -161,26 +169,39 @@ def _compute_correlation_key(
     return digest, meta
 
 
+def _finite_conf(value: float | None) -> float | None:
+    if value is None or not math.isfinite(value):
+        return None
+    return float(value)
+
+
 def _compute_episode_severity(
     *,
     evidence_tier: str,
     max_confidence: float | None,
     flow_count: int,
+    existing_severity: str | None = None,
 ) -> str:
-    """Deterministic triage severity (strictly separate from incident confirmation)."""
+    """Deterministic triage severity (strictly separate from incident confirmation, non-downgrading)."""
     if evidence_tier == EvidenceTier.CONFIRMED_RULE_MATCH.value:
-        return "critical" if flow_count >= 5 else "high"
-    if evidence_tier == EvidenceTier.ML_SUSPICIOUS_CLASSIFICATION.value:
-        conf = max_confidence or 0.0
+        computed = "critical" if flow_count >= 5 else "high"
+    elif evidence_tier == EvidenceTier.ML_SUSPICIOUS_CLASSIFICATION.value:
+        conf = _finite_conf(max_confidence) or 0.0
         if conf >= 0.90 and flow_count >= 3:
-            return "high"
-        if conf >= 0.65 or flow_count >= 2:
-            return "medium"
-        return "low"
-    if evidence_tier == EvidenceTier.ANOMALY_REQUIRES_INVESTIGATION.value:
-        return "medium" if flow_count >= 3 else "low"
-    # OUT_OF_DISTRIBUTION
-    return "low" if flow_count >= 3 else "info"
+            computed = "high"
+        elif conf >= 0.65 or flow_count >= 2:
+            computed = "medium"
+        else:
+            computed = "low"
+    elif evidence_tier == EvidenceTier.ANOMALY_REQUIRES_INVESTIGATION.value:
+        computed = "medium" if flow_count >= 3 else "low"
+    else:
+        # OUT_OF_DISTRIBUTION
+        computed = "low" if flow_count >= 3 else "info"
+
+    if existing_severity in _SEVERITY_RANK and _SEVERITY_RANK[existing_severity] > _SEVERITY_RANK[computed]:
+        return existing_severity
+    return computed
 
 
 def _compute_correlation_strength(
@@ -245,6 +266,15 @@ def _append_timeline(
     ep.timeline_json = tl[-200:]
 
 
+def _correlation_advisory_pair(corr_key: str) -> tuple[int, int]:
+    """Derive a signed (int4, int4) 64-bit PostgreSQL advisory lock pair from SHA-256 hex."""
+    raw = bytes.fromhex(corr_key[:16])
+    return (
+        int.from_bytes(raw[:4], "big", signed=True),
+        int.from_bytes(raw[4:8], "big", signed=True),
+    )
+
+
 def correlate_detections(
     db: Session,
     *,
@@ -262,18 +292,30 @@ def correlate_detections(
         if job is None:
             raise CorrelationError(404, "job_not_found", "Ingestion job not found")
         if actor_role == "analyst" and job.uploaded_by != actor_user_id:
+            write_audit_event(
+                db,
+                actor_user_id=actor_user_id,
+                action="episode_correlation_denied",
+                resource_type="ingestion_job",
+                resource_id=str(job_id),
+                outcome="denied",
+                details_json={"reason": "object_ownership_required"},
+            )
             raise CorrelationError(
                 403,
                 "object_ownership_required",
                 "Analysts may only correlate detections for their own ingestion jobs",
             )
 
-    # Fetch bounded uncorrelated detections ordered chronologically
+    # Fetch bounded uncorrelated COMPLETED detections (never ood_abstained / rejected_incompatible)
     stmt = (
         select(Detection, FlaggedEvent, IngestionJob)
         .join(FlaggedEvent, Detection.event_id == FlaggedEvent.id)
         .join(IngestionJob, FlaggedEvent.ingestion_id == IngestionJob.id)
-        .where(~exists().where(EpisodeDetection.detection_id == Detection.id))
+        .where(
+            Detection.processing_status == "completed",
+            ~exists().where(EpisodeDetection.detection_id == Detection.id),
+        )
     )
     if job_id is not None:
         stmt = stmt.where(IngestionJob.id == job_id)
@@ -306,6 +348,36 @@ def correlate_detections(
 
     is_pg = db.get_bind().dialect.name == "postgresql"
 
+    # Sort work items in global canonical lock order (k1, k2, corr_key, ev_ts, det.created_at, det.id)
+    # so multi-key concurrent batches acquire PostgreSQL advisory locks in identical order (deadlock-free)
+    # while keeping per-key chronological order intact.
+    prepared: list[
+        tuple[int, int, str, dict[str, Any], datetime, datetime, str, Detection, FlaggedEvent, IngestionJob]
+    ] = []
+    for det, fe, job in candidates:
+        corr_key, key_meta = _compute_correlation_key(
+            owner_id=job.uploaded_by,
+            fe=fe,
+            det=det,
+            match_dst_port=cfg.match_dst_port,
+        )
+        k1, k2 = _correlation_advisory_pair(corr_key)
+        prepared.append(
+            (
+                k1,
+                k2,
+                corr_key,
+                key_meta,
+                _as_utc(fe.ts_start_utc),
+                _as_utc(det.created_at),
+                str(det.id),
+                det,
+                fe,
+                job,
+            )
+        )
+    prepared.sort(key=lambda item: (item[0], item[1], item[2], item[4], item[5], item[6]))
+
     detections_correlated = 0
     skipped_already = 0
     dup_events = 0
@@ -316,18 +388,11 @@ def correlate_detections(
     seen_ep_set: set[str] = set()
 
     try:
-        for det, fe, job in candidates:
-            corr_key, key_meta = _compute_correlation_key(
-                owner_id=job.uploaded_by,
-                fe=fe,
-                det=det,
-                match_dst_port=cfg.match_dst_port,
-            )
-
+        for k1, k2, corr_key, key_meta, ev_ts, _det_ts, _det_id_s, det, fe, job in prepared:
             if is_pg:
                 db.execute(
-                    text("SELECT pg_advisory_xact_lock(hashtext(:k))"),
-                    {"k": corr_key},
+                    text("SELECT pg_advisory_xact_lock(:k1, :k2)"),
+                    {"k1": k1, "k2": k2},
                 )
 
             # Re-verify detection wasn't linked concurrently before lock acquisition
@@ -339,8 +404,6 @@ def correlate_detections(
             if already is not None:
                 skipped_already += 1
                 continue
-
-            ev_ts = _as_utc(fe.ts_start_utc)
 
             # Lock open/active/quiescent candidate episodes matching exact correlation_key
             ep_stmt = (
@@ -363,6 +426,7 @@ def correlate_detections(
             candidate_eps = db.execute(ep_stmt).scalars().all()
             matched_ep: Episode | None = None
             matched_gap = 0.0
+            best_score: tuple[float, float] | None = None
             split_reason: str | None = None
 
             for ep in candidate_eps:
@@ -379,17 +443,20 @@ def correlate_detections(
                     gap_sec = 0.0
 
                 if span_sec <= cfg.window_seconds and gap_sec <= cfg.max_gap_seconds:
-                    matched_ep = ep
-                    matched_gap = gap_sec
-                    break
-                split_reason = (
-                    f"previous_episode_window_or_gap_exceeded (span={round(span_sec, 1)}s, gap={round(gap_sec, 1)}s)"
-                )
+                    cand_score = (gap_sec, span_sec)
+                    if best_score is None or cand_score < best_score:
+                        best_score = cand_score
+                        matched_ep = ep
+                        matched_gap = gap_sec
+                elif split_reason is None:
+                    split_reason = (
+                        f"previous_episode_window_or_gap_exceeded (span={round(span_sec, 1)}s, gap={round(gap_sec, 1)}s)"
+                    )
 
             if matched_ep is None:
                 # Seed new episode
                 seed_reason = split_reason or "initial_seed_detection"
-                ep_conf = det.calibrated_confidence
+                ep_conf = _finite_conf(det.calibrated_confidence)
                 sev = _compute_episode_severity(
                     evidence_tier=det.evidence_tier,
                     max_confidence=ep_conf,
@@ -494,16 +561,18 @@ def correlate_detections(
                 matched_ep.flow_count += 1
                 corr_reason = "correlated_endpoint_protocol_category_within_window"
 
-            if det.calibrated_confidence is not None and (
+            finite_det_conf = _finite_conf(det.calibrated_confidence)
+            if finite_det_conf is not None and (
                 matched_ep.max_confidence is None
-                or det.calibrated_confidence > matched_ep.max_confidence
+                or finite_det_conf > matched_ep.max_confidence
             ):
-                matched_ep.max_confidence = det.calibrated_confidence
+                matched_ep.max_confidence = finite_det_conf
 
             matched_ep.severity = _compute_episode_severity(
                 evidence_tier=matched_ep.evidence_tier,
                 max_confidence=matched_ep.max_confidence,
                 flow_count=matched_ep.flow_count,
+                existing_severity=matched_ep.severity,
             )
             strength, factors = _compute_correlation_strength(
                 detection_count=matched_ep.detection_count,
@@ -574,6 +643,25 @@ def correlate_detections(
                 seen_ep_set.add(eid_str)
                 touched_episode_ids.append(eid_str)
 
+        write_audit_event(
+            db,
+            actor_user_id=actor_user_id,
+            action="d3_episode_correlation_run",
+            resource_type="episode_batch",
+            resource_id=str(job_id) if job_id else "all_accessible",
+            outcome="success",
+            details_json={
+                "detections_scanned": len(candidates),
+                "detections_correlated": detections_correlated,
+                "duplicate_events_deduplicated": dup_events,
+                "episodes_created": episodes_created,
+                "episodes_updated": episodes_updated,
+                "episodes_reopened": episodes_reopened,
+                "window_seconds": cfg.window_seconds,
+                "max_gap_seconds": cfg.max_gap_seconds,
+            },
+            commit=False,
+        )
         db.commit()
     except IntegrityError:
         db.rollback()
@@ -581,25 +669,6 @@ def correlate_detections(
     except Exception:
         db.rollback()
         raise
-
-    write_audit_event(
-        db,
-        actor_user_id=actor_user_id,
-        action="d3_episode_correlation_run",
-        resource_type="episode_batch",
-        resource_id=str(job_id) if job_id else "all_accessible",
-        outcome="success",
-        details_json={
-            "detections_scanned": len(candidates),
-            "detections_correlated": detections_correlated,
-            "duplicate_events_deduplicated": dup_events,
-            "episodes_created": episodes_created,
-            "episodes_updated": episodes_updated,
-            "episodes_reopened": episodes_reopened,
-            "window_seconds": cfg.window_seconds,
-            "max_gap_seconds": cfg.max_gap_seconds,
-        },
-    )
 
     return CorrelationRunSummary(
         detections_scanned=len(candidates),
@@ -628,7 +697,7 @@ def transition_episode_status(
     actor_user: User,
     reason: str = "",
 ) -> Episode:
-    """Apply validated, audited Episode lifecycle transitions."""
+    """Apply validated, audited Episode lifecycle transitions cleanly within one transaction."""
     stmt = select(Episode).where(Episode.id == episode_id)
     if db.get_bind().dialect.name == "postgresql":
         stmt = stmt.with_for_update()
@@ -637,8 +706,28 @@ def transition_episode_status(
         raise CorrelationError(404, "episode_not_found", "Episode not found")
 
     if actor_user.role == "auditor":
+        db.rollback()
+        write_audit_event(
+            db,
+            actor_user_id=actor_user.id,
+            action="episode_status_change_denied",
+            resource_type="episode",
+            resource_id=str(episode_id),
+            outcome="denied",
+            details_json={"reason": "auditor_read_only", "target_status": target_status},
+        )
         raise CorrelationError(403, "auditor_read_only", "Auditors have read-only access")
     if actor_user.role == "analyst" and ep.owner_id != actor_user.id:
+        db.rollback()
+        write_audit_event(
+            db,
+            actor_user_id=actor_user.id,
+            action="episode_status_change_denied",
+            resource_type="episode",
+            resource_id=str(episode_id),
+            outcome="denied",
+            details_json={"reason": "object_ownership_required", "target_status": target_status},
+        )
         raise CorrelationError(403, "object_ownership_required", "Not authorized for this episode")
 
     if target_status == ep.status:
@@ -646,6 +735,7 @@ def transition_episode_status(
 
     allowed = ALLOWED_EPISODE_TRANSITIONS.get(ep.status, frozenset())
     if target_status not in allowed:
+        db.rollback()
         raise CorrelationError(
             409,
             "invalid_episode_transition",
@@ -657,12 +747,23 @@ def transition_episode_status(
     )
     if is_reopen_closed:
         if actor_user.role != "admin":
+            db.rollback()
+            write_audit_event(
+                db,
+                actor_user_id=actor_user.id,
+                action="episode_reopen_denied",
+                resource_type="episode",
+                resource_id=str(episode_id),
+                outcome="denied",
+                details_json={"reason": "admin_required_for_reopen"},
+            )
             raise CorrelationError(
                 403,
                 "admin_required_for_reopen",
                 "Only administrators can reopen a closed episode",
             )
         if not reason.strip():
+            db.rollback()
             raise CorrelationError(
                 400,
                 "reopen_reason_required",
@@ -682,18 +783,22 @@ def transition_episode_status(
         actor_user_id=actor_user.id,
         details={"from_status": prev, "to_status": target_status},
     )
-    db.commit()
+    try:
+        write_audit_event(
+            db,
+            actor_user_id=actor_user.id,
+            action="episode_status_changed",
+            resource_type="episode",
+            resource_id=str(ep.id),
+            outcome="success",
+            details_json={"from_status": prev, "to_status": target_status, "reason": reason[:500]},
+            commit=False,
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
     db.refresh(ep)
-
-    write_audit_event(
-        db,
-        actor_user_id=actor_user.id,
-        action="episode_status_changed",
-        resource_type="episode",
-        resource_id=str(ep.id),
-        outcome="success",
-        details_json={"from_status": prev, "to_status": target_status, "reason": reason[:500]},
-    )
     return ep
 
 
@@ -705,7 +810,7 @@ def promote_episode_to_incident(
     title: str | None = None,
     summary: str = "",
 ) -> tuple[Incident, bool]:
-    """Idempotently promote an Episode into an Incident without duplicate incident creation."""
+    """Idempotently promote an Episode into an Incident with atomic rollback & audit logging."""
     stmt = select(Episode).where(Episode.id == episode_id)
     if db.get_bind().dialect.name == "postgresql":
         stmt = stmt.with_for_update()
@@ -714,8 +819,28 @@ def promote_episode_to_incident(
         raise CorrelationError(404, "episode_not_found", "Episode not found")
 
     if actor_user.role == "auditor":
+        db.rollback()
+        write_audit_event(
+            db,
+            actor_user_id=actor_user.id,
+            action="episode_promotion_denied",
+            resource_type="episode",
+            resource_id=str(episode_id),
+            outcome="denied",
+            details_json={"reason": "auditor_read_only"},
+        )
         raise CorrelationError(403, "auditor_read_only", "Auditors cannot promote episodes")
     if actor_user.role == "analyst" and ep.owner_id != actor_user.id:
+        db.rollback()
+        write_audit_event(
+            db,
+            actor_user_id=actor_user.id,
+            action="episode_promotion_denied",
+            resource_type="episode",
+            resource_id=str(episode_id),
+            outcome="denied",
+            details_json={"reason": "object_ownership_required"},
+        )
         raise CorrelationError(403, "object_ownership_required", "Not authorized for this episode")
 
     if ep.incident_id is not None:
@@ -730,61 +855,65 @@ def promote_episode_to_incident(
         or f"Promoted from episode {ep.id} (evidence_tier={ep.evidence_tier}, flows={ep.flow_count}, detections={ep.detection_count}, correlation_strength={ep.correlation_strength})."
     )[:10_000]
 
-    inc = Incident(
-        case_number=case_num,
-        title=inc_title,
-        summary=inc_summary,
-        severity=ep.severity,
-        confidence=ep.max_confidence,
-        status="open",
-        lead_analyst_id=actor_user.id,
-        created_at=datetime.now(UTC),
-    )
-    db.add(inc)
-    db.flush()
-
-    # Link distinct IngestionJobs associated with the episode's detections as incident evidence
-    job_ids_subq = (
-        select(Detection.ingestion_id)
-        .join(EpisodeDetection, EpisodeDetection.detection_id == Detection.id)
-        .where(EpisodeDetection.episode_id == ep.id, Detection.ingestion_id.is_not(None))
-        .distinct()
-    )
-    job_rows = db.execute(select(IngestionJob).where(IngestionJob.id.in_(job_ids_subq))).scalars().all()
-    for job in job_rows:
-        db.add(
-            IncidentEvidenceLink(
-                incident_id=inc.id,
-                ingestion_job_id=job.id,
-                evidence_sha256=job.parquet_sha256 or job.file_sha256,
-                description=f"Auto-linked from promoted episode {ep.id}",
-                linked_by=actor_user.id,
-                linked_at=datetime.now(UTC),
-            )
+    try:
+        inc = Incident(
+            case_number=case_num,
+            title=inc_title,
+            summary=inc_summary,
+            severity=ep.severity,
+            confidence=_finite_conf(ep.max_confidence),
+            status="open",
+            lead_analyst_id=actor_user.id,
+            created_at=datetime.now(UTC),
         )
+        db.add(inc)
+        db.flush()
 
-    ep.incident_id = inc.id
-    _append_timeline(
-        ep,
-        event_type="promoted_to_incident",
-        reason="operator_incident_promotion",
-        actor_user_id=actor_user.id,
-        details={"incident_id": str(inc.id), "case_number": inc.case_number},
-    )
-    db.commit()
+        # Link distinct IngestionJobs associated with the episode's detections as incident evidence
+        job_ids_subq = (
+            select(Detection.ingestion_id)
+            .join(EpisodeDetection, EpisodeDetection.detection_id == Detection.id)
+            .where(EpisodeDetection.episode_id == ep.id, Detection.ingestion_id.is_not(None))
+            .distinct()
+        )
+        job_rows = db.execute(select(IngestionJob).where(IngestionJob.id.in_(job_ids_subq))).scalars().all()
+        for job in job_rows:
+            db.add(
+                IncidentEvidenceLink(
+                    incident_id=inc.id,
+                    ingestion_job_id=job.id,
+                    evidence_sha256=job.parquet_sha256 or job.file_sha256,
+                    description=f"Auto-linked from promoted episode {ep.id}",
+                    linked_by=actor_user.id,
+                    linked_at=datetime.now(UTC),
+                )
+            )
+
+        ep.incident_id = inc.id
+        _append_timeline(
+            ep,
+            event_type="promoted_to_incident",
+            reason="operator_incident_promotion",
+            actor_user_id=actor_user.id,
+            details={"incident_id": str(inc.id), "case_number": inc.case_number},
+        )
+        write_audit_event(
+            db,
+            actor_user_id=actor_user.id,
+            action="episode_promoted_to_incident",
+            resource_type="episode",
+            resource_id=str(ep.id),
+            outcome="success",
+            details_json={
+                "incident_id": str(inc.id),
+                "case_number": inc.case_number,
+                "evidence_jobs_linked": len(job_rows),
+            },
+            commit=False,
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
     db.refresh(inc)
-
-    write_audit_event(
-        db,
-        actor_user_id=actor_user.id,
-        action="episode_promoted_to_incident",
-        resource_type="episode",
-        resource_id=str(ep.id),
-        outcome="success",
-        details_json={
-            "incident_id": str(inc.id),
-            "case_number": inc.case_number,
-            "evidence_jobs_linked": len(job_rows),
-        },
-    )
     return inc, False
