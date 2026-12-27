@@ -96,5 +96,5 @@
 - Same-event alert deduplication (`is_duplicate_event`), lifecycle state machine (`open -> active -> quiescent -> closed`) with `quiescent` auto-reopen and admin-only `closed -> open` audit reason, separation of `max_detection_confidence` / `correlation_strength` / `severity` / `incident_confirmed`, PostgreSQL concurrency (`pg_advisory_xact_lock`, `FOR UPDATE`, `uq_episode_detections_detection_id`), and idempotent human-initiated incident promotion via Alembic migration `0008_episode_correlation_d3`.
 - Authenticated `/api/v1/episodes` REST endpoints (`POST /correlate`, `GET`, `GET /{id}`, `GET /{id}/detections`, `GET /{id}/timeline`, `POST /{id}/status`, `POST /{id}/promote-incident`) with strict RBAC (`auditor` read-only, `analyst` owner-scoped) and zero autonomous containment actions.
 
-**Deferred to Subsequent Milestones (Interfaces Preserved):**
-- **D4:** Short-horizon causal window escalation forecasting (`PROBABILISTIC_FORECAST`) in `escalation_scores`.
+**Deferred / Gated Milestones (Interfaces Preserved):**
+- **D4 (Feasibility Audited — `NOT READY — MORE TEMPORAL DATA REQUIRED`):** See [`docs/D4_PREDICTIVE_FEASIBILITY_ASSESSMENT.md`](./D4_PREDICTIVE_FEASIBILITY_ASSESSMENT.md). Short-horizon causal window escalation forecasting (`PROBABILISTIC_FORECAST`) in `escalation_scores` is deferred pending population of causal `entity_window_states` and accumulation of verified longitudinal telemetry / multi-stage episode outcomes.
