@@ -224,19 +224,115 @@ class EntityWindowState(Base):
     ingestion_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("ingestion_jobs.id", ondelete="CASCADE"), nullable=False, index=True
     )
+    owner_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
+    entity_scope: Mapped[str] = mapped_column(String(16), nullable=False, default="src_host")
+    entity_key: Mapped[str] = mapped_column(String(64), nullable=False, default="", index=True)
     entity_ip: Mapped[str] = mapped_column(IPAddress(), nullable=False, index=True)
+    temporal_schema_version: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="temporal_v1"
+    )
     window_start_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
     window_seconds: Mapped[int] = mapped_column(Integer, nullable=False)
     flow_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    distinct_event_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    detection_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     unique_dst_ips: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     unique_dst_ports: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     bytes_out: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     anomaly_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    first_event_at_utc: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_event_at_utc: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     state_vector: Mapped[dict] = mapped_column(JSONBCompat(), nullable=False, default=dict)
 
     __table_args__ = (
+        UniqueConstraint(
+            "ingestion_id",
+            "entity_key",
+            "window_seconds",
+            "window_start_utc",
+            name="uq_entity_window_bucket",
+        ),
         CheckConstraint(
             "window_seconds IN (60, 300, 900, 3600)", name="ck_entity_window_seconds"
+        ),
+        CheckConstraint(
+            "entity_scope IN ('src_host', 'dst_host', 'host_pair')",
+            name="ck_entity_window_scope",
+        ),
+    )
+
+
+class EscalationAnnotation(Base):
+    __tablename__ = "escalation_annotations"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
+    owner_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    episode_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("episodes.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    incident_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("incidents.id", ondelete="SET NULL"), nullable=True
+    )
+    entity_ip: Mapped[str] = mapped_column(IPAddress(), nullable=False, index=True)
+    label: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    event_time_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    observation_cutoff_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    outcome_horizon_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
+    supporting_evidence_json: Mapped[dict] = mapped_column(
+        JSONBCompat(), nullable=False, default=dict
+    )
+    rationale: Mapped[str] = mapped_column(Text, nullable=False)
+    adjudicated_by: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    revision_number: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "label IN ('observed_escalation', 'no_observed_escalation', 'unknown_insufficient_evidence')",
+            name="ck_escalation_annotation_label",
+        ),
+        CheckConstraint(
+            "outcome_horizon_minutes IN (15, 30, 60)",
+            name="ck_escalation_annotation_horizon",
+        ),
+    )
+
+
+class EscalationAnnotationRevision(Base):
+    __tablename__ = "escalation_annotation_revisions"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
+    annotation_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("escalation_annotations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    revision_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    previous_label: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    new_label: Mapped[str] = mapped_column(String(40), nullable=False)
+    rationale: Mapped[str] = mapped_column(Text, nullable=False)
+    supporting_evidence_json: Mapped[dict] = mapped_column(
+        JSONBCompat(), nullable=False, default=dict
+    )
+    adjudicated_by: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+    __table_args__ = (
+        UniqueConstraint(
+            "annotation_id", "revision_number", name="uq_escalation_annotation_revision"
         ),
     )
 
