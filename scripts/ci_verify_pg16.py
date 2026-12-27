@@ -106,17 +106,17 @@ def main() -> None:
     cur0 = _run_alembic(["current"], env)
     assert cur0.returncode == 0, f"alembic current failed: {cur0.stderr}"
 
-    # 2. Fresh upgrade head (0001 -> ... -> 0008)
+    # 2. Fresh upgrade head (0001 -> ... -> 0009)
     up1 = _run_alembic(["upgrade", "head"], env)
     assert up1.returncode == 0, f"alembic upgrade head failed: {up1.stderr}"
     cur1 = _run_alembic(["current"], env)
-    assert "0008_episode_correlation_d3" in cur1.stdout
+    assert "0009_temporal_intelligence_d35" in cur1.stdout
 
     mig_eng = create_engine(mig_url, future=True)
     with mig_eng.connect() as conn:
         pg_version = conn.execute(text("SELECT version()")).scalar_one()
         grants = {}
-        for tbl in ("audit_logs", "incident_notes"):
+        for tbl in ("audit_logs", "incident_notes", "escalation_annotation_revisions"):
             rows = conn.execute(
                 text(
                     "SELECT privilege_type FROM information_schema.role_table_grants "
@@ -126,9 +126,12 @@ def main() -> None:
                 {"t": tbl},
             ).fetchall()
             grants[tbl] = [r[0] for r in rows]
+    assert grants["escalation_annotation_revisions"] == ["INSERT", "SELECT"], grants
 
     snap1 = _snapshot_schema(mig_eng)
-    assert len(snap1) == 22, f"Expected 22 tables, got {len(snap1)}"
+    assert len(snap1) == 24, f"Expected 24 tables, got {len(snap1)}"
+    assert "escalation_annotations" in snap1
+    assert "escalation_annotation_revisions" in snap1
     assert "incident_evidence_links" in snap1
     ml_cols = {c[0] for c in snap1["ml_models"]["columns"]}
     assert {"approval_status", "feature_schema_version", "approved_by", "approved_at"} <= ml_cols
