@@ -12,6 +12,11 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import require_admin_or_analyst, require_any_role
 from app.core.db import get_db
+from app.ml.dataset_acquisition import (
+    ManifestValidationError,
+    get_dataset_suitability_catalog,
+    validate_manifest_dict,
+)
 from app.ml.escalation_readiness import assess_escalation_data_readiness
 from app.models.entities import (
     EscalationForecast,
@@ -66,6 +71,35 @@ def get_readiness(
         owner_id=current_user.id,
         is_admin=current_user.role in {"admin", "auditor"},
     )
+
+
+@router.get("/datasets/catalog")
+def get_datasets_catalog(
+    _current_user: User = Depends(require_any_role),
+) -> dict:
+    return {"items": get_dataset_suitability_catalog()}
+
+
+@router.post("/datasets/validate-manifest")
+def validate_dataset_manifest(
+    body: dict,
+    _current_user: User = Depends(require_admin_or_analyst),
+) -> dict:
+    try:
+        manifest = validate_manifest_dict(body)
+    except ManifestValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"{exc.code}: {exc.message}",
+        ) from exc
+    return {
+        "valid": True,
+        "dataset_name": manifest.dataset_name,
+        "dataset_version": manifest.dataset_version,
+        "file_count": len(manifest.files),
+        "has_independent_escalation_labels": manifest.has_independent_escalation_labels,
+        "manifest_sha256": manifest.manifest_sha256(),
+    }
 
 
 @router.get("/models")
