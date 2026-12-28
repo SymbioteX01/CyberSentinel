@@ -106,11 +106,11 @@ def main() -> None:
     cur0 = _run_alembic(["current"], env)
     assert cur0.returncode == 0, f"alembic current failed: {cur0.stderr}"
 
-    # 2. Fresh upgrade head (0001 -> ... -> 0012)
+    # 2. Fresh upgrade head (0001 -> ... -> 0013)
     up1 = _run_alembic(["upgrade", "head"], env)
     assert up1.returncode == 0, f"alembic upgrade head failed: {up1.stderr}"
     cur1 = _run_alembic(["current"], env)
-    assert "0012_predictive_monitoring_d43" in cur1.stdout
+    assert "0013_threat_intel_packages_f" in cur1.stdout
 
     mig_eng = create_engine(mig_url, future=True)
     with mig_eng.connect() as conn:
@@ -145,7 +145,7 @@ def main() -> None:
     assert grants["model_governance_events"] == ["INSERT", "SELECT"], grants
 
     snap1 = _snapshot_schema(mig_eng)
-    assert len(snap1) == 31, f"Expected 31 tables, got {len(snap1)}"
+    assert len(snap1) == 32, f"Expected 32 tables, got {len(snap1)}"
     assert "escalation_annotations" in snap1
     assert "escalation_annotation_revisions" in snap1
     assert "temporal_event_receipts" in snap1
