@@ -1,0 +1,24 @@
+# CyberSentinel Edge v2.0 — Disconnected / Offline Deployment Override
+# Usage (after loading pre-built images with `docker load`):
+#   docker compose -f infrastructure/docker/docker-compose.yml \
+#                  -f infrastructure/docker/docker-compose.offline.yml \
+#                  --profile app --profile sandbox up -d
+#
+# Enforces pull_policy: never so no runtime registry access is attempted.
+
+services:
+  postgres:
+    pull_policy: never
+
+  backend-api:
+    pull_policy: never
+    environment:
+      CS_OFFLINE_MODE: "true"
+
+  worker:
+    pull_policy: never
+    environment:
+      CS_OFFLINE_MODE: "true"
+
+  packet-sandbox:
+    pull_policy: never

@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     cs_env: Literal["development", "testing", "production"] = "development"
     cs_debug: bool = False
     cs_log_level: str = "INFO"
+    cs_offline_mode: bool = True
 
     database_url: str = "sqlite:///./data/cybersentinel_dev.db"
     database_migrator_url: str | None = None
