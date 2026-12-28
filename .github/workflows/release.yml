@@ -73,7 +73,7 @@ jobs:
             --artifacts-dir dist-release
 
       - name: Attest build provenance (GitHub Artifact Attestations)
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
             dist-release/cybersentinel-frontend-${{ github.ref_name }}.tar.gz
