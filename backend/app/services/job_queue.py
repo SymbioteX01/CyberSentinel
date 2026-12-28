@@ -14,8 +14,11 @@ transaction so multi-threaded tests guarantee at-most-one worker per job.
 
 from __future__ import annotations
 
+import hashlib
+import re
 import uuid
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 from sqlalchemy import and_, or_, select, update
 from sqlalchemy.orm import Session
@@ -27,6 +30,13 @@ ACTIVE_STATUSES = frozenset({"VALIDATING", "PROCESSING"})
 DEFAULT_LEASE_SECONDS = 120
 DEFAULT_BACKOFF_BASE_SECONDS = 5
 MAX_BACKOFF_SECONDS = 300
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _as_utc(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
 
 
 class JobOwnershipError(RuntimeError):
@@ -130,7 +140,13 @@ def claim_next_job(
     return None
 
 
-def _get_owned_job(db: Session, job_id: uuid.UUID, worker_id: str) -> IngestionJob:
+def _get_owned_job(
+    db: Session,
+    job_id: uuid.UUID,
+    worker_id: str,
+    *,
+    expected_attempt: int | None = None,
+) -> IngestionJob:
     job = db.get(IngestionJob, job_id)
     if job is None:
         raise ValueError(f"Ingestion job {job_id} not found")
@@ -138,11 +154,28 @@ def _get_owned_job(db: Session, job_id: uuid.UUID, worker_id: str) -> IngestionJ
         raise JobOwnershipError(
             f"Worker '{worker_id}' does not hold active lease on job {job_id}"
         )
+    now = _now()
+    lease_exp = _as_utc(job.lease_expires_at)
+    if lease_exp is None or lease_exp <= now:
+        raise JobOwnershipError(
+            f"Worker '{worker_id}' lease on job {job_id} has expired"
+        )
+    if expected_attempt is not None and job.attempt_count != expected_attempt:
+        raise JobOwnershipError(
+            f"Stale attempt fencing token for job {job_id}: "
+            f"expected={expected_attempt}, current={job.attempt_count}"
+        )
     return job
 
 
-def mark_processing(db: Session, job_id: uuid.UUID, worker_id: str) -> IngestionJob:
-    job = _get_owned_job(db, job_id, worker_id)
+def mark_processing(
+    db: Session,
+    job_id: uuid.UUID,
+    worker_id: str,
+    *,
+    expected_attempt: int | None = None,
+) -> IngestionJob:
+    job = _get_owned_job(db, job_id, worker_id, expected_attempt=expected_attempt)
     job.status = "PROCESSING"
     db.commit()
     db.refresh(job)
@@ -155,8 +188,9 @@ def renew_lease(
     worker_id: str,
     *,
     lease_seconds: int = DEFAULT_LEASE_SECONDS,
+    expected_attempt: int | None = None,
 ) -> IngestionJob:
-    job = _get_owned_job(db, job_id, worker_id)
+    job = _get_owned_job(db, job_id, worker_id, expected_attempt=expected_attempt)
     job.lease_expires_at = _now() + timedelta(seconds=lease_seconds)
     db.commit()
     db.refresh(job)
@@ -175,11 +209,16 @@ def complete_job(
     parsed_records: int,
     malformed_records: int,
     error_summary: dict | None = None,
+    expected_attempt: int | None = None,
 ) -> IngestionJob:
-    job = _get_owned_job(db, job_id, worker_id)
+    if not parquet_uri or not parquet_uri.strip():
+        raise ValueError("Cannot complete job without a published parquet_uri")
+    if not _SHA256_RE.match((parquet_sha256 or "").lower()):
+        raise ValueError("Cannot complete job without a valid 64-char hex parquet_sha256")
+    job = _get_owned_job(db, job_id, worker_id, expected_attempt=expected_attempt)
     job.status = "COMPLETED"
     job.parquet_uri = parquet_uri
-    job.parquet_sha256 = parquet_sha256
+    job.parquet_sha256 = parquet_sha256.lower()
     job.feature_profile = feature_profile
     job.total_records = total_records
     job.parsed_records = parsed_records
@@ -202,8 +241,9 @@ def reject_job(
     *,
     reason: str,
     error_summary: dict | None = None,
+    expected_attempt: int | None = None,
 ) -> IngestionJob:
-    job = _get_owned_job(db, job_id, worker_id)
+    job = _get_owned_job(db, job_id, worker_id, expected_attempt=expected_attempt)
     job.status = "REJECTED"
     job.last_error = reason[:2000]
     if error_summary is not None:
@@ -224,9 +264,10 @@ def fail_job(
     *,
     error_message: str,
     backoff_base_seconds: int = DEFAULT_BACKOFF_BASE_SECONDS,
+    expected_attempt: int | None = None,
 ) -> IngestionJob:
     """Retry with exponential backoff or transition permanently to FAILED."""
-    job = _get_owned_job(db, job_id, worker_id)
+    job = _get_owned_job(db, job_id, worker_id, expected_attempt=expected_attempt)
     now = _now()
     job.last_error = error_message[:2000]
     job.worker_id = None
@@ -249,19 +290,16 @@ def fail_job(
 def recover_expired_leases(db: Session) -> tuple[int, int]:
     """Recover jobs abandoned by crashed workers. Returns (requeued_count, failed_count)."""
     now = _now()
-    expired = (
-        db.execute(
-            select(IngestionJob).where(
-                and_(
-                    IngestionJob.status.in_(ACTIVE_STATUSES),
-                    IngestionJob.lease_expires_at.is_not(None),
-                    IngestionJob.lease_expires_at < now,
-                )
-            )
+    stmt = select(IngestionJob).where(
+        and_(
+            IngestionJob.status.in_(ACTIVE_STATUSES),
+            IngestionJob.lease_expires_at.is_not(None),
+            IngestionJob.lease_expires_at < now,
         )
-        .scalars()
-        .all()
     )
+    if db.get_bind().dialect.name == "postgresql":
+        stmt = stmt.with_for_update(skip_locked=True)
+    expired = db.execute(stmt).scalars().all()
 
     requeued = 0
     failed = 0
@@ -282,3 +320,46 @@ def recover_expired_leases(db: Session) -> tuple[int, int]:
     if expired:
         db.commit()
     return requeued, failed
+
+
+def reconcile_job_artifact(
+    db: Session,
+    *,
+    job_id: uuid.UUID,
+    data_dir: Path,
+) -> dict:
+    """Non-destructively verify a COMPLETED job's published Parquet file matches DB provenance."""
+    job = db.get(IngestionJob, job_id)
+    if job is None:
+        return {"job_id": str(job_id), "status": "JOB_NOT_FOUND", "consistent": False}
+    if job.status != "COMPLETED":
+        return {"job_id": str(job_id), "status": "NOT_COMPLETED", "db_status": job.status, "consistent": True}
+    if not job.parquet_uri or not job.parquet_sha256:
+        return {"job_id": str(job_id), "status": "MISSING_DB_METADATA", "consistent": False}
+
+    root = data_dir.resolve()
+    target = (root / job.parquet_uri).resolve()
+    if root not in target.parents:
+        return {"job_id": str(job_id), "status": "PATH_ESCAPE", "consistent": False}
+    if not target.is_file():
+        return {"job_id": str(job_id), "status": "MISSING_ARTIFACT", "consistent": False}
+
+    h = hashlib.sha256()
+    with target.open("rb") as fh:
+        while chunk := fh.read(65_536):
+            h.update(chunk)
+    actual_sha = h.hexdigest()
+    if actual_sha != job.parquet_sha256.lower():
+        return {
+            "job_id": str(job_id),
+            "status": "SHA256_MISMATCH",
+            "consistent": False,
+            "expected_sha256": job.parquet_sha256,
+            "actual_sha256": actual_sha,
+        }
+    return {
+        "job_id": str(job_id),
+        "status": "VERIFIED",
+        "consistent": True,
+        "parquet_sha256": actual_sha,
+    }
