@@ -103,7 +103,7 @@ users ──< refresh_tokens
 
 ## 5. Alembic Migration Sequence & Operational Notes
 
-### Migration Chain (`0001 → 0010`)
+### Migration Chain (`0001 → 0011`)
 | Revision | Down Revision | Responsibility |
 | :--- | :--- | :--- |
 | `0001_initial_schema` | `<base>` | Frozen explicit DDL creating the original **21 tables**, PKs, FKs, indexes, and PostgreSQL `REVOKE UPDATE, DELETE` grants on `audit_logs` / `incident_notes` for `cs_app`. `ingestion_jobs` has only its initial 17 columns (non-unique `ix_ingestion_jobs_file_sha256`). Does **not** call `Base.metadata.create_all()`. |
@@ -116,6 +116,7 @@ users ──< refresh_tokens
 | `0008_episode_correlation_d3` | `0007_xai_explanations_d2` | Extends `episodes` and `episode_detections` (preserving all **22 tables**) for D3 correlation: adds tenant/ownership (`owner_id` FK), SHA-256 `correlation_key`, endpoint tuple (`dst_ip`, `dst_port`, `protocol`), lifecycle (`status`, `severity`, `correlation_strength`, `detection_count`, `duplicate_event_count`, `reopen_count`, `incident_id` FK, `correlation_summary_json`, `timeline_json`, `updated_at`, `closed_at`), `ck_episodes_status`, `ck_episodes_severity`, `ix_episodes_key_status_window`, and `episode_detections` provenance (`correlation_reason`, `matched_criteria_json`, `is_duplicate_event`, `linked_at`, `uq_episode_detections_detection_id`). |
 | `0009_temporal_intelligence_d35` | `0008_episode_correlation_d3` | Extends `entity_window_states` with tenant-isolated entity identity (`owner_id`, `entity_scope`, `entity_key`, `distinct_event_count`, `detection_count`, `first_event_at_utc`, `last_event_at_utc`) and adds `temporal_annotations` & `temporal_annotation_revisions` (tables #23–#24) for human-adjudicated ground-truth labels. |
 | `0010_temporal_event_receipts_d35` | `0009_temporal_intelligence_d35` | Adds `temporal_event_receipts` (table #25) with `uq_temporal_event_receipt`, `ck_temporal_event_receipt_window_seconds`, and PostgreSQL `REVOKE UPDATE, DELETE` for `cs_app`, replacing the 2,000-hash in-JSON deduplication cap with durable transactional event receipts. |
+| `0011_predictive_escalation_d41` | `0010_temporal_event_receipts_d35` | Adds D4.1 predictive escalation tables #26–#29 (`escalation_forecasts`, `escalation_forecast_features`, `escalation_forecast_explanations`, `escalation_model_evaluations`) with monotonicity CHECK constraint (`p_15m <= p_30m <= p_60m`), `embargo_minutes >= 90` CHECK, `idempotency_key` uniqueness, and PostgreSQL `REVOKE UPDATE, DELETE` on forecast provenance tables for `cs_app`. |
 
 ### Standard Commands
 - **Upgrade fresh DB:** `alembic upgrade head` (using `DATABASE_MIGRATOR_URL` as `cs_migrator`).

@@ -31,6 +31,10 @@ EXPECTED_TABLES = {
     "episode_detections",
     "escalation_annotation_revisions",
     "escalation_annotations",
+    "escalation_forecast_explanations",
+    "escalation_forecast_features",
+    "escalation_forecasts",
+    "escalation_model_evaluations",
     "escalation_scores",
     "threat_intel_entries",
     "threat_intel_matches",
@@ -50,7 +54,7 @@ def _make_memory_session():
 
 
 def test_exact_21_tables_present_and_no_partitioning():
-    assert len(Base.metadata.tables) == 25
+    assert len(Base.metadata.tables) == 29
     assert "incident_evidence_links" in Base.metadata.tables
     assert set(Base.metadata.tables.keys()) == EXPECTED_TABLES
     assert "normalized_events" not in Base.metadata.tables

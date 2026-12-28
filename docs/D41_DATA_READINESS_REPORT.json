@@ -1,0 +1,29 @@
+{
+  "milestone": "D4.1",
+  "schema_version": "escalation_v1",
+  "assessed_at_utc": "2026-12-28T08:40:00+00:00",
+  "production_readiness_status": "INFRASTRUCTURE COMPLETE — DATA BLOCKED",
+  "forecast_status": "INSUFFICIENT_TRAINING_DATA",
+  "production_approval_allowed": false,
+  "local_data_inventory": {
+    "data_dir": "data/",
+    "capture_file_count": 0,
+    "files": [".gitkeep"]
+  },
+  "horizons_minutes": [15, 30, 60],
+  "required_embargo_minutes": 90,
+  "minimum_data_thresholds": {
+    "min_total_episodes": 100,
+    "min_positive_episodes": 25,
+    "min_negative_episodes": 25,
+    "min_distinct_entities": 20,
+    "min_observation_coverage_minutes": 60,
+    "min_embargo_minutes": 90
+  },
+  "blockers": [
+    "No authorised longitudinal Zeek, Suricata EVE, or multi-stage PCAP captures exist in data/",
+    "Zero independently adjudicated escalation annotations (observed_escalation / no_observed_escalation) exist",
+    "No trained or approved escalation model artifact exists",
+    "Public datasets (TON_IoT, UNSW-NB15, CICIDS2017) do not provide valid escalation ground truth automatically"
+  ]
+}
