@@ -1,14 +1,7 @@
-# CyberSentinel Edge — Render Blueprint (Cloud API + PostgreSQL 16)
+# CyberSentinel Edge — Render Blueprint (Cloud API with external PostgreSQL 16, e.g. Neon)
 # Note: Zeek/Suricata sibling container sandbox stays disabled on Render
 # (CS_SANDBOX_MODE=disabled, fail-closed) because Render web services do not
 # run isolated Docker-in-Docker network_mode: none containers.
-
-databases:
-  - name: cybersentinel-pg16
-    plan: free
-    postgresMajorVersion: "16"
-    databaseName: cybersentinel
-    user: cybersentinel
 
 services:
   - type: web
@@ -38,6 +31,4 @@ services:
       - key: CORS_ALLOWED_ORIGINS
         sync: false
       - key: DATABASE_URL
-        fromDatabase:
-          name: cybersentinel-pg16
-          property: connectionString
+        sync: false
