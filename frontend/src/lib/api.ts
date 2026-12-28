@@ -223,3 +223,96 @@ export async function fetchMonitoringOverview(): Promise<MonitoringOverview> {
     await fetchJson("/api/v1/forecasts/monitoring/overview")
   );
 }
+
+export const DetectionItemSchema = z.object({
+  id: z.string(),
+  event_id: z.string(),
+  evidence_tier: z.string(),
+  predicted_label: z.string(),
+  calibrated_confidence: z.number().nullable().optional(),
+  raw_score: z.number().nullable().optional(),
+  model_version: z.string().nullable().optional(),
+  feature_profile: z.string().nullable().optional(),
+  created_at: z.string().optional(),
+});
+
+export type DetectionItem = z.infer<typeof DetectionItemSchema>;
+
+export const EpisodeItemSchema = z.object({
+  id: z.string(),
+  entity_ip: z.string(),
+  attack_family: z.string(),
+  evidence_tier: z.string(),
+  status: z.string(),
+  severity: z.string(),
+  flow_count: z.number(),
+  detection_count: z.number(),
+  reopen_count: z.number().optional(),
+  window_start_utc: z.string(),
+  window_end_utc: z.string(),
+});
+
+export type EpisodeItem = z.infer<typeof EpisodeItemSchema>;
+
+export const IncidentItemSchema = z.object({
+  id: z.string(),
+  case_number: z.string(),
+  title: z.string(),
+  severity: z.string(),
+  status: z.string(),
+  confidence: z.number().nullable().optional(),
+  created_at: z.string(),
+});
+
+export type IncidentItem = z.infer<typeof IncidentItemSchema>;
+
+export const ModelRegistryItemSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  version: z.string(),
+  task_type: z.string(),
+  algorithm: z.string(),
+  feature_profile: z.string(),
+  feature_schema_version: z.string().optional(),
+  approval_status: z.string(),
+  is_active: z.boolean(),
+  artifact_sha256: z.string(),
+  created_at: z.string().nullable().optional(),
+});
+
+export type ModelRegistryItem = z.infer<typeof ModelRegistryItemSchema>;
+
+const ItemsEnvelopeSchema = <T extends z.ZodTypeAny>(item: T) =>
+  z.object({ items: z.array(item) });
+
+export async function fetchDetections(limit = 50): Promise<DetectionItem[]> {
+  const raw = await fetchJson(`/api/v1/detections?limit=${encodeURIComponent(String(limit))}`);
+  if (Array.isArray(raw)) {
+    return z.array(DetectionItemSchema).parse(raw);
+  }
+  return ItemsEnvelopeSchema(DetectionItemSchema).parse(raw).items;
+}
+
+export async function fetchEpisodes(limit = 50): Promise<EpisodeItem[]> {
+  const raw = await fetchJson(`/api/v1/episodes?limit=${encodeURIComponent(String(limit))}`);
+  if (Array.isArray(raw)) {
+    return z.array(EpisodeItemSchema).parse(raw);
+  }
+  return ItemsEnvelopeSchema(EpisodeItemSchema).parse(raw).items;
+}
+
+export async function fetchIncidents(limit = 50): Promise<IncidentItem[]> {
+  const raw = await fetchJson(`/api/v1/incidents?limit=${encodeURIComponent(String(limit))}`);
+  if (Array.isArray(raw)) {
+    return z.array(IncidentItemSchema).parse(raw);
+  }
+  return ItemsEnvelopeSchema(IncidentItemSchema).parse(raw).items;
+}
+
+export async function fetchModels(): Promise<ModelRegistryItem[]> {
+  const raw = await fetchJson("/api/v1/models");
+  if (Array.isArray(raw)) {
+    return z.array(ModelRegistryItemSchema).parse(raw);
+  }
+  return ItemsEnvelopeSchema(ModelRegistryItemSchema).parse(raw).items;
+}

@@ -1,17 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, CheckCircle2, CloudOff, Loader2, Upload } from "lucide-react";
+import { AlertTriangle, CheckCircle2, CloudOff, Loader2, RefreshCw, Upload } from "lucide-react";
+import { useMemo, useState } from "react";
 import { EmptyStatePanel } from "../components/EmptyStatePanel";
+import { SearchBar } from "../components/SearchBar";
+import { StatusBadge } from "../components/StatusBadge";
 import { fetchHealth, fetchIngestionJobs, IngestionJob, JobStatus } from "../lib/api";
-
-const STATUS_BADGE: Record<JobStatus, string> = {
-  QUARANTINED: "border-soc-border bg-soc-elevated text-soc-text",
-  QUEUED: "border-soc-cyan/40 bg-soc-cyan/10 text-soc-cyan",
-  VALIDATING: "border-soc-cyan/40 bg-soc-cyan/10 text-soc-cyan",
-  PROCESSING: "border-soc-amber/40 bg-soc-amber/10 text-soc-amber",
-  COMPLETED: "border-soc-emerald/40 bg-soc-emerald/10 text-soc-emerald",
-  REJECTED: "border-soc-amber/40 bg-soc-amber/10 text-soc-amber",
-  FAILED: "border-soc-danger/40 bg-soc-danger/10 text-soc-danger",
-};
 
 function countByStatus(jobs: IngestionJob[]) {
   const counts: Record<JobStatus, number> = {
@@ -44,15 +37,43 @@ export function OverviewPage() {
     refetchInterval: 15_000,
   });
 
+  const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState<"ALL" | JobStatus>("ALL");
+
   const counts = jobs.data ? countByStatus(jobs.data) : null;
+  const filteredJobs = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return (jobs.data ?? []).filter((job) => {
+      if (statusFilter !== "ALL" && job.status !== statusFilter) return false;
+      if (!q) return true;
+      return (
+        job.original_filename_sanitized.toLowerCase().includes(q) ||
+        job.id.toLowerCase().includes(q) ||
+        (job.processing_engine ?? "").toLowerCase().includes(q)
+      );
+    });
+  }, [jobs.data, search, statusFilter]);
 
   return (
     <div className="space-y-6">
-      <header>
-        <h1 className="text-xl font-semibold tracking-tight">Overview &amp; Ingestion Status</h1>
-        <p className="text-xs text-soc-muted mt-1">
-          Live backend health and actual ingestion pipeline state. Zero fabricated telemetry.
-        </p>
+      <header className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-semibold tracking-tight">Overview &amp; Ingestion Status</h1>
+          <p className="text-xs text-soc-muted mt-1">
+            Live backend health and actual ingestion pipeline state. Zero fabricated telemetry.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            void health.refetch();
+            void jobs.refetch();
+          }}
+          className="inline-flex items-center gap-1.5 rounded border border-soc-border bg-soc-surface px-3 py-1.5 text-xs text-soc-text hover:bg-soc-elevated"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${jobs.isFetching ? "animate-spin" : ""}`} />
+          Refresh
+        </button>
       </header>
 
       <section className="rounded-lg border border-soc-border bg-soc-surface p-5">
@@ -157,6 +178,32 @@ export function OverviewPage() {
       )}
 
       {jobs.data && jobs.data.length > 0 && (
+        <div className="flex flex-wrap items-center gap-3">
+          <SearchBar
+            value={search}
+            onChange={setSearch}
+            placeholder="Search filename, job ID, or engine…"
+            ariaLabel="Search ingestion jobs"
+          />
+          <select
+            aria-label="Filter ingestion status"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value as "ALL" | JobStatus)}
+            className="rounded border border-soc-border bg-soc-bg px-3 py-1.5 text-xs text-soc-text"
+          >
+            <option value="ALL">All statuses</option>
+            <option value="QUARANTINED">Quarantined</option>
+            <option value="QUEUED">Queued</option>
+            <option value="VALIDATING">Validating</option>
+            <option value="PROCESSING">Processing</option>
+            <option value="COMPLETED">Completed</option>
+            <option value="REJECTED">Rejected</option>
+            <option value="FAILED">Failed</option>
+          </select>
+        </div>
+      )}
+
+      {jobs.data && jobs.data.length > 0 && (
         <section className="rounded-lg border border-soc-border bg-soc-surface overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="border-b border-soc-border text-soc-muted">
@@ -172,7 +219,7 @@ export function OverviewPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-soc-border">
-              {jobs.data.map((job) => (
+              {filteredJobs.map((job) => (
                 <tr key={job.id} className="hover:bg-soc-elevated/40">
                   <td className="px-4 py-2.5 font-mono text-soc-text">
                     {job.original_filename_sanitized}
@@ -184,11 +231,7 @@ export function OverviewPage() {
                     {job.processing_engine ?? "—"}
                   </td>
                   <td className="px-4 py-2.5">
-                    <span
-                      className={`inline-block rounded border px-2 py-0.5 font-mono text-[10px] ${STATUS_BADGE[job.status]}`}
-                    >
-                      {job.status}
-                    </span>
+                    <StatusBadge label={job.status} />
                   </td>
                   <td className="px-4 py-2.5 font-mono text-soc-text">{job.parsed_records}</td>
                   <td className="px-4 py-2.5 font-mono text-soc-text">{job.malformed_records}</td>
