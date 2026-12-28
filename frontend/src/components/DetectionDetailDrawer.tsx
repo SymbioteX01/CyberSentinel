@@ -1,6 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { Loader2, X } from "lucide-react";
-import { DetectionItem, fetchDetectionEvidence } from "../lib/api";
+import {
+  DetectionItem,
+  fetchDetectionEnrichment,
+  fetchDetectionEvidence,
+} from "../lib/api";
 import { StatusBadge } from "./StatusBadge";
 
 export function DetectionDetailDrawer({
@@ -13,6 +17,12 @@ export function DetectionDetailDrawer({
   const evidence = useQuery({
     queryKey: ["detection-evidence", detection?.id],
     queryFn: () => fetchDetectionEvidence(detection!.id),
+    enabled: Boolean(detection),
+    retry: false,
+  });
+  const enrichment = useQuery({
+    queryKey: ["detection-enrichment", detection?.id],
+    queryFn: () => fetchDetectionEnrichment(detection!.id),
     enabled: Boolean(detection),
     retry: false,
   });
@@ -145,6 +155,31 @@ export function DetectionDetailDrawer({
                 {evidence.data.linked_incidents.map((l) => (
                   <li key={l.id} className="rounded border border-soc-border bg-soc-bg p-2">
                     Incident {l.incident_id.slice(0, 8)} · {l.description || "Evidence link"}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        )}
+
+        {enrichment.data && (
+          <section className="space-y-1.5 text-xs border-t border-soc-border pt-3">
+            <div className="flex items-center justify-between">
+              <h3 className="font-semibold text-soc-text">
+                Threat Intelligence Enrichment ({enrichment.data.matches.length})
+              </h3>
+              <StatusBadge label={enrichment.data.status} />
+            </div>
+            <p className="text-[11px] text-soc-muted">{enrichment.data.note}</p>
+            {enrichment.data.matches.length > 0 && (
+              <ul className="space-y-1.5 font-mono text-[11px]">
+                {enrichment.data.matches.map((m) => (
+                  <li key={m.indicator_id} className="rounded border border-soc-border bg-soc-bg p-2">
+                    <span className="text-soc-amber">{m.ioc_type}:</span> {m.indicator_value} ·{" "}
+                    {m.corroboration_status}
+                    {m.attack_technique_ids.length > 0 && (
+                      <span className="text-soc-cyan"> · {m.attack_technique_ids.join(", ")}</span>
+                    )}
                   </li>
                 ))}
               </ul>

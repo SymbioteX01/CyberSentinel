@@ -515,3 +515,54 @@ export async function fetchIncidentAudit(incidentId: string): Promise<IncidentAu
     await fetchJson(`/api/v1/incidents/${encodeURIComponent(incidentId)}/audit`)
   );
 }
+
+export const ThreatIntelPackageSchema = z.object({
+  id: z.string(),
+  package_id: z.string(),
+  schema_version: z.string(),
+  source_name: z.string(),
+  source_release: z.string(),
+  content_sha256: z.string(),
+  object_count: z.number(),
+  status: z.string(),
+  integrity_status: z.string(),
+  imported_at: z.string(),
+});
+
+export type ThreatIntelPackage = z.infer<typeof ThreatIntelPackageSchema>;
+
+export const DetectionEnrichmentSchema = z.object({
+  detection_id: z.string(),
+  status: z.string(),
+  match_count: z.number().optional(),
+  matches: z.array(
+    z.object({
+      indicator_id: z.string(),
+      external_id: z.string(),
+      ioc_type: z.string(),
+      indicator_value: z.string(),
+      source_attribution: z.string(),
+      corroboration_status: z.string(),
+      match_basis: z.string(),
+      expired: z.boolean(),
+      attack_technique_ids: z.array(z.string()),
+    })
+  ),
+  note: z.string(),
+});
+
+export type DetectionEnrichment = z.infer<typeof DetectionEnrichmentSchema>;
+
+export async function fetchThreatIntelPackages(): Promise<ThreatIntelPackage[]> {
+  return ItemsEnvelopeSchema(ThreatIntelPackageSchema).parse(
+    await fetchJson("/api/v1/threat-intel/packages")
+  ).items;
+}
+
+export async function fetchDetectionEnrichment(
+  detectionId: string
+): Promise<DetectionEnrichment> {
+  return DetectionEnrichmentSchema.parse(
+    await fetchJson(`/api/v1/threat-intel/detections/${encodeURIComponent(detectionId)}/enrichment`)
+  );
+}
