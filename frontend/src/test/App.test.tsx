@@ -162,21 +162,21 @@ describe("CyberSentinel Edge 5-screen MVP integration", () => {
     );
   });
 
-  it("renders epistemic tiers on Triage, human policy on Incidents, and CNES profiles on Models", () => {
+  it("renders epistemic tiers on Triage, human policy on Incidents, and CNES profiles on Models", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => [] }));
 
     const r1 = renderRoute("/triage");
-    expect(screen.getByText("CONFIRMED_RULE_MATCH")).toBeInTheDocument();
-    expect(screen.getByText("OUT_OF_DISTRIBUTION")).toBeInTheDocument();
+    expect(await screen.findByText("CONFIRMED_RULE_MATCH")).toBeInTheDocument();
+    expect(await screen.findByText("OUT_OF_DISTRIBUTION")).toBeInTheDocument();
     r1.unmount();
 
     const r2 = renderRoute("/incidents");
-    expect(screen.getByText(/never executes autonomous blocking/i)).toBeInTheDocument();
+    expect(await screen.findByText(/never executes autonomous blocking/i)).toBeInTheDocument();
     r2.unmount();
 
     renderRoute("/models");
-    expect(screen.getByText("cnes_v1_minimal")).toBeInTheDocument();
-    expect(screen.getByText("cnes_v1_unidir")).toBeInTheDocument();
-    expect(screen.getByText("cnes_v1_rich_pcap")).toBeInTheDocument();
+    expect(await screen.findByText("cnes_v1_minimal")).toBeInTheDocument();
+    expect(await screen.findByText("cnes_v1_unidir")).toBeInTheDocument();
+    expect(await screen.findByText("cnes_v1_rich_pcap")).toBeInTheDocument();
   });
 });

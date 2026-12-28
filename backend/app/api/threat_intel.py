@@ -249,16 +249,14 @@ def list_attack_techniques(
     _user: User = Depends(require_any_role),
 ) -> dict:
     stmt = select(ThreatIntelEntry).where(ThreatIntelEntry.source_type == "mitre_attack")
+    if q and q.strip():
+        pattern = f"%{q.strip()}%"
+        stmt = stmt.where(
+            ThreatIntelEntry.external_id.ilike(pattern) | ThreatIntelEntry.title.ilike(pattern)
+        )
     rows = db.execute(stmt.order_by(ThreatIntelEntry.external_id)).scalars().all()
     if not include_revoked:
         rows = [r for r in rows if not (r.metadata_json or {}).get("revoked", False)]
-    if q and q.strip():
-        needle = q.strip().lower()
-        rows = [
-            r
-            for r in rows
-            if needle in r.external_id.lower() or needle in r.title.lower()
-        ]
     sliced = rows[offset : offset + limit]
     return {"items": [_serialize_entry(r) for r in sliced], "total": len(rows), "limit": limit, "offset": offset}
 

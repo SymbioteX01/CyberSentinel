@@ -66,10 +66,15 @@ def _resolve_approved_dataset(
     return parquet_path, provenance
 
 
-def _open_conn(memory_limit: str = "512MB", threads: int = 2) -> duckdb.DuckDBPyConnection:
+def _open_conn(
+    memory_limit: str = "512MB",
+    threads: int = 2,
+    max_temp_directory_size: str = "512MB",
+) -> duckdb.DuckDBPyConnection:
     conn = duckdb.connect(":memory:")
     conn.execute("SET memory_limit = ?", [memory_limit])
     conn.execute("SET threads = ?", [threads])
+    conn.execute("SET max_temp_directory_size = ?", [max_temp_directory_size])
     return conn
 
 
