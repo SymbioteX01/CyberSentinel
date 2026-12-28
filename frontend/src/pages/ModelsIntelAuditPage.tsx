@@ -1,7 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
 import { Database } from "lucide-react";
 import { EmptyStatePanel } from "../components/EmptyStatePanel";
-import { fetchIngestionJobs, fetchModels, fetchMonitoringOverview } from "../lib/api";
+import {
+  fetchIngestionJobs,
+  fetchModels,
+  fetchMonitoringOverview,
+  fetchThreatIntelPackages,
+} from "../lib/api";
 import { StatusBadge } from "../components/StatusBadge";
 
 const FEATURE_PROFILES = [
@@ -36,6 +41,11 @@ export function ModelsIntelAuditPage() {
   const models = useQuery({
     queryKey: ["ml-models-registry"],
     queryFn: fetchModels,
+    retry: false,
+  });
+  const intelPackages = useQuery({
+    queryKey: ["threat-intel-packages"],
+    queryFn: fetchThreatIntelPackages,
     retry: false,
   });
   const datasets = (jobs.data ?? []).filter((j) => j.dataset_ready);
@@ -140,6 +150,57 @@ export function ModelsIntelAuditPage() {
             {models.isError
               ? "Sign in to inspect /api/v1/models."
               : "No ML models are registered in the active environment."}
+          </p>
+        )}
+      </section>
+
+      <section className="rounded-lg border border-soc-border bg-soc-surface p-4 space-y-3">
+        <div className="flex items-center justify-between">
+          <h2 className="text-xs font-semibold text-soc-text">
+            Offline Threat Intelligence Packages
+          </h2>
+          <StatusBadge
+            label={
+              intelPackages.data && intelPackages.data.length > 0
+                ? "INSTALLED"
+                : intelPackages.isError
+                  ? "UNAVAILABLE"
+                  : "NOT_CONFIGURED"
+            }
+          />
+        </div>
+        {intelPackages.data && intelPackages.data.length > 0 ? (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-soc-border text-soc-muted">
+                <tr>
+                  <th className="py-2 pr-3 font-medium">Package ID</th>
+                  <th className="py-2 pr-3 font-medium">Source</th>
+                  <th className="py-2 pr-3 font-medium">Release</th>
+                  <th className="py-2 pr-3 font-medium">Objects</th>
+                  <th className="py-2 pr-3 font-medium">Integrity</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-soc-border">
+                {intelPackages.data.map((pkg) => (
+                  <tr key={pkg.id}>
+                    <td className="py-2 pr-3 font-mono text-soc-cyan">{pkg.package_id}</td>
+                    <td className="py-2 pr-3 text-soc-text">{pkg.source_name}</td>
+                    <td className="py-2 pr-3 font-mono text-soc-muted">{pkg.source_release}</td>
+                    <td className="py-2 pr-3 font-mono">{pkg.object_count}</td>
+                    <td className="py-2 pr-3">
+                      <StatusBadge label={pkg.integrity_status} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <p className="text-xs text-soc-muted">
+            No offline threat intelligence packages imported. Import a verified{" "}
+            <code className="font-mono">cybersentinel_threat_intel_v1</code> bundle via{" "}
+            <code className="font-mono">POST /api/v1/threat-intel/packages/import</code>.
           </p>
         )}
       </section>

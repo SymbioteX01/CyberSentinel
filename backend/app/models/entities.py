@@ -662,6 +662,28 @@ class EscalationScore(Base):
 # ---------------------------------------------------------------------------
 
 
+class ThreatIntelPackage(Base):
+    __tablename__ = "threat_intel_packages"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
+    package_id: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
+    schema_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    source_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    source_url: Mapped[str] = mapped_column(String(512), nullable=False)
+    source_release: Mapped[str] = mapped_column(String(64), nullable=False)
+    acquired_at_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    content_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    importer_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    object_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="INSTALLED")
+    integrity_status: Mapped[str] = mapped_column(String(32), nullable=False, default="VERIFIED_SHA256_ONLY")
+    imported_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    metadata_json: Mapped[dict] = mapped_column(JSONBCompat(), nullable=False, default=dict)
+    imported_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+
 class ThreatIntelEntry(Base):
     __tablename__ = "threat_intel_entries"
 

@@ -106,11 +106,11 @@ def main() -> None:
     cur0 = _run_alembic(["current"], env)
     assert cur0.returncode == 0, f"alembic current failed: {cur0.stderr}"
 
-    # 2. Fresh upgrade head (0001 -> ... -> 0012)
+    # 2. Fresh upgrade head (0001 -> ... -> 0013)
     up1 = _run_alembic(["upgrade", "head"], env)
     assert up1.returncode == 0, f"alembic upgrade head failed: {up1.stderr}"
     cur1 = _run_alembic(["current"], env)
-    assert "0012_predictive_monitoring_d43" in cur1.stdout
+    assert "0013_threat_intel_packages_f" in cur1.stdout
 
     mig_eng = create_engine(mig_url, future=True)
     with mig_eng.connect() as conn:
@@ -145,7 +145,7 @@ def main() -> None:
     assert grants["model_governance_events"] == ["INSERT", "SELECT"], grants
 
     snap1 = _snapshot_schema(mig_eng)
-    assert len(snap1) == 31, f"Expected 31 tables, got {len(snap1)}"
+    assert len(snap1) == 32, f"Expected 32 tables, got {len(snap1)}"
     assert "escalation_annotations" in snap1
     assert "escalation_annotation_revisions" in snap1
     assert "temporal_event_receipts" in snap1
@@ -1169,6 +1169,47 @@ def main() -> None:
             ).scalar_one()
             assert d35_receipts == 3
 
+        # J. Milestone F native PostgreSQL 16 concurrent idempotent threat-intel package import
+        from app.services.threat_intel import (
+            PACKAGE_SCHEMA_VERSION,
+            compute_canonical_objects_sha256,
+            import_threat_intel_package,
+        )
+
+        ti_objects = [
+            {
+                "type": "attack-pattern",
+                "id": "attack-pattern--pg16-1",
+                "name": "Command and Scripting Interpreter",
+                "external_references": [{"source_name": "mitre-attack", "external_id": "T1059"}],
+            }
+        ]
+        ti_pkg = {
+            "schema_version": PACKAGE_SCHEMA_VERSION,
+            "package_id": "pg16-ti-race-v1",
+            "source_name": "PG16 Race Verification Bundle",
+            "source_url": "https://github.com/mitre-attack/attack-stix-data",
+            "source_release": "pg16-test-v1",
+            "acquired_at_utc": "2026-12-28T09:00:00+00:00",
+            "content_sha256": compute_canonical_objects_sha256(ti_objects),
+            "objects": ti_objects,
+        }
+
+        def _conc_ti_import(_idx: int) -> str:
+            with app_session() as db:
+                try:
+                    _pkg, ins, _upd, replay = import_threat_intel_package(
+                        db, payload=ti_pkg, actor_user_id=uid
+                    )
+                    return "INSERTED" if (ins > 0 and not replay) else "REPLAY"
+                except IntegrityError:
+                    db.rollback()
+                    return "RACE_DUP"
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            ti_conc = list(pool.map(_conc_ti_import, range(4)))
+        assert ti_conc.count("INSERTED") == 1, ti_conc
+
     mig_eng.dispose()
     app_eng.dispose()
 
@@ -1202,6 +1243,7 @@ def main() -> None:
         "d3_pg16_post_audit_chain_valid": d3_chain_ok,
         "d3_pg16_post_audit_chain_total": d3_chain_total,
         "d35_pg16_concurrent_receipts": d35_conc,
+        "milestone_f_pg16_concurrent_ti_import": ti_conc,
     }
     (out_dir / "pg16_verification_report.json").write_text(
         json.dumps(report, indent=2), encoding="utf-8"
