@@ -32,18 +32,21 @@ jobs:
 
       - name: Validate Lean Compose configuration
         run: |
-          docker compose -f infrastructure/docker/docker-compose.yml \
+          docker compose --env-file .env \
+            -f infrastructure/docker/docker-compose.yml \
             --profile app --profile sandbox config > /dev/null
 
       - name: Validate Standard Compose override
         run: |
-          docker compose -f infrastructure/docker/docker-compose.yml \
+          docker compose --env-file .env \
+            -f infrastructure/docker/docker-compose.yml \
             -f infrastructure/docker/docker-compose.standard.yml \
             --profile app --profile sandbox config > /dev/null
 
       - name: Validate Offline Compose override
         run: |
-          docker compose -f infrastructure/docker/docker-compose.yml \
+          docker compose --env-file .env \
+            -f infrastructure/docker/docker-compose.yml \
             -f infrastructure/docker/docker-compose.offline.yml \
             --profile app --profile sandbox config > /dev/null
 
