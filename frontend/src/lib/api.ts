@@ -186,6 +186,30 @@ export async function fetchIngestionJobs(limit = 50): Promise<IngestionJob[]> {
   );
 }
 
+export async function uploadTelemetryFile(file: File): Promise<IngestionJob> {
+  const form = new FormData();
+  form.append("file", file);
+  const response = await fetch(apiUrl("/api/v1/ingestion/uploads"), {
+    method: "POST",
+    headers: { Accept: "application/json", ...authHeaders() },
+    credentials: "include",
+    body: form,
+  });
+  if (!response.ok) {
+    let detail = `Upload failed (HTTP ${response.status})`;
+    try {
+      const errBody = (await response.json()) as { detail?: string };
+      if (typeof errBody?.detail === "string" && errBody.detail.trim()) {
+        detail = errBody.detail;
+      }
+    } catch {
+      // keep fallback
+    }
+    throw new Error(detail);
+  }
+  return IngestionJobSchema.parse(await response.json());
+}
+
 export async function fetchFlowSummary(jobId: string): Promise<FlowSummary> {
   return FlowSummarySchema.parse(
     await fetchJson(`/api/v1/analytics/${encodeURIComponent(jobId)}/summary`)

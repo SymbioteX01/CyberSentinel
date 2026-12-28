@@ -4,7 +4,7 @@ import { useMemo, useState } from "react";
 import { EmptyStatePanel } from "../components/EmptyStatePanel";
 import { SearchBar } from "../components/SearchBar";
 import { StatusBadge } from "../components/StatusBadge";
-import { fetchHealth, fetchIngestionJobs, IngestionJob, JobStatus } from "../lib/api";
+import { fetchHealth, fetchIngestionJobs, IngestionJob, JobStatus, uploadTelemetryFile } from "../lib/api";
 
 function countByStatus(jobs: IngestionJob[]) {
   const counts: Record<JobStatus, number> = {
@@ -39,6 +39,33 @@ export function OverviewPage() {
 
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<"ALL" | JobStatus>("ALL");
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [uploadNotice, setUploadNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+
+  async function handleUpload() {
+    if (!selectedFile) return;
+    setUploading(true);
+    setUploadNotice(null);
+    try {
+      const job = await uploadTelemetryFile(selectedFile);
+      setUploadNotice({
+        kind: "ok",
+        text: job.duplicate
+          ? `Duplicate detected — existing job ${job.id.slice(0, 8)} (${job.status}) reused.`
+          : `Uploaded & quarantined ${job.original_filename_sanitized} (SHA-256 ${job.file_sha256.slice(0, 12)}…, status ${job.status}).`,
+      });
+      setSelectedFile(null);
+      await jobs.refetch();
+    } catch (err) {
+      setUploadNotice({
+        kind: "err",
+        text: err instanceof Error ? err.message : "Upload failed",
+      });
+    } finally {
+      setUploading(false);
+    }
+  }
 
   const counts = jobs.data ? countByStatus(jobs.data) : null;
   const filteredJobs = useMemo(() => {
@@ -75,6 +102,49 @@ export function OverviewPage() {
           Refresh
         </button>
       </header>
+
+      <section className="rounded-lg border border-soc-border bg-soc-surface p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-2">
+          <div>
+            <h2 className="text-sm font-medium text-soc-text">Manual Telemetry Upload</h2>
+            <p className="text-xs text-soc-muted mt-0.5">
+              Upload authorised Zeek JSON, Suricata EVE JSON, CSV flows, or PCAP/PCAPNG captures (requires Sign In).
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="file"
+              accept=".json,.jsonl,.log,.csv,.pcap,.pcapng"
+              onChange={(e) => {
+                setSelectedFile(e.target.files?.[0] ?? null);
+                setUploadNotice(null);
+              }}
+              className="text-xs text-soc-muted file:mr-2 file:rounded file:border file:border-soc-border file:bg-soc-elevated file:px-2.5 file:py-1 file:text-xs file:text-soc-text hover:file:bg-soc-bg"
+              aria-label="Select telemetry file to upload"
+            />
+            <button
+              type="button"
+              disabled={!selectedFile || uploading}
+              onClick={() => void handleUpload()}
+              className="inline-flex items-center gap-1.5 rounded border border-soc-emerald/40 bg-soc-emerald/15 px-3 py-1.5 text-xs font-medium text-soc-emerald hover:bg-soc-emerald/25 disabled:opacity-50"
+            >
+              {uploading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+              {uploading ? "Uploading…" : "Upload"}
+            </button>
+          </div>
+        </div>
+        {uploadNotice && (
+          <p
+            className={`mt-2 text-xs rounded border px-3 py-1.5 ${
+              uploadNotice.kind === "ok"
+                ? "border-soc-emerald/40 bg-soc-emerald/10 text-soc-emerald"
+                : "border-red-900/60 bg-red-950/40 text-red-400"
+            }`}
+          >
+            {uploadNotice.text}
+          </p>
+        )}
+      </section>
 
       <section className="rounded-lg border border-soc-border bg-soc-surface p-5">
         <div className="flex items-center justify-between gap-4 mb-3">
