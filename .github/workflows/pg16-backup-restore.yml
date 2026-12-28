@@ -1,0 +1,105 @@
+name: PostgreSQL 16 Backup & Restore Verification
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "backend/alembic.ini"
+      - "backend/alembic/**"
+      - "backend/app/models/**"
+      - "backend/app/services/audit.py"
+      - "backend/app/services/job_queue.py"
+      - "scripts/ci_verify_backup_restore.py"
+      - ".github/workflows/pg16-backup-restore.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pg16-backup-restore-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pg16-backup-restore:
+    name: PG16 Backup, Restore & Integrity Verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    services:
+      postgres:
+        image: postgres:16.16-alpine
+        env:
+          POSTGRES_DB: cs_src
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ${{ format('{0}-{1}', github.run_id, github.run_attempt) }}
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d cs_src"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=12
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies & PostgreSQL client tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends postgresql-client-16
+          pip install --no-cache-dir -e ./packages/cybersentinel_core
+          pip install --no-cache-dir -r backend/requirements.txt
+
+      - name: Create separate empty restore database
+        run: |
+          set -eu
+          PG_PW="${{ format('{0}-{1}', github.run_id, github.run_attempt) }}"
+          echo "::add-mask::${PG_PW}"
+          PGPASSWORD="${PG_PW}" createdb -h 127.0.0.1 -p 5432 -U postgres cs_restore
+
+      - name: Run real Alembic upgrade head on source database
+        working-directory: backend
+        run: |
+          set -eu
+          PG_PW="${{ format('{0}-{1}', github.run_id, github.run_attempt) }}"
+          echo "::add-mask::${PG_PW}"
+          export DATABASE_URL="postgresql+psycopg://postgres:${PG_PW}@127.0.0.1:5432/cs_src"
+          alembic upgrade head
+
+      - name: Execute backup, restore, audit-chain, and artifact reconciliation checks
+        env:
+          PYTHONPATH: backend:packages/cybersentinel_core/src
+        run: |
+          set -eu
+          PG_PW="${{ format('{0}-{1}', github.run_id, github.run_attempt) }}"
+          echo "::add-mask::${PG_PW}"
+          export CS_PG_PASSWORD="${PG_PW}"
+          export CS_SRC_DB_URL="postgresql+psycopg://postgres:${PG_PW}@127.0.0.1:5432/cs_src"
+          export CS_RESTORE_DB_URL="postgresql+psycopg://postgres:${PG_PW}@127.0.0.1:5432/cs_restore"
+          python scripts/ci_verify_backup_restore.py --out-dir artifacts
+
+      - name: Verify alembic current on restored database
+        working-directory: backend
+        run: |
+          set -eu
+          PG_PW="${{ format('{0}-{1}', github.run_id, github.run_attempt) }}"
+          echo "::add-mask::${PG_PW}"
+          export DATABASE_URL="postgresql+psycopg://postgres:${PG_PW}@127.0.0.1:5432/cs_restore"
+          HEAD_REV="$(alembic heads | awk '{print $1}')"
+          CURR_REV="$(alembic current | awk '{print $1}')"
+          test -n "${CURR_REV}"
+          test "${HEAD_REV}" = "${CURR_REV}"
+
+      - name: Upload non-sensitive backup/restore verification report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pg16-backup-restore-report
+          path: artifacts/
+          retention-days: 14
