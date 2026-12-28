@@ -1,0 +1,79 @@
+name: Supply Chain & SBOM Verification
+
+on:
+  pull_request:
+    paths:
+      - "backend/requirements.txt"
+      - "packages/cybersentinel_core/pyproject.toml"
+      - "frontend/package.json"
+      - "frontend/package-lock.json"
+      - "scripts/release_manifest.py"
+      - ".github/workflows/supply-chain.yml"
+      - ".github/workflows/release.yml"
+  push:
+    branches: [main]
+    paths:
+      - "backend/requirements.txt"
+      - "frontend/package-lock.json"
+      - "scripts/release_manifest.py"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: supply-chain-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sbom-and-audit:
+    name: Generate SBOMs & Audit Dependencies
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Verify npm lockfile & audit critical advisories
+        working-directory: frontend
+        run: |
+          npm ci --ignore-scripts
+          npm audit --omit=dev --audit-level=critical
+
+      - name: Run pip-audit advisory report (non-blocking until lockfile frozen)
+        run: |
+          pip install --quiet pip-audit
+          pip-audit -r backend/requirements.txt --desc || true
+
+      - name: Generate and validate CycloneDX 1.5 SBOMs and release manifest
+        run: |
+          mkdir -p artifacts/sbom
+          python scripts/release_manifest.py sbom \
+            --repo-root . \
+            --out-dir artifacts/sbom \
+            --app-version v2.0.0-alpha \
+            --git-commit "${{ github.sha }}"
+          python scripts/release_manifest.py build \
+            --repo-root . \
+            --artifacts-dir artifacts/sbom \
+            --release-version v2.0.0-alpha \
+            --git-commit "${{ github.sha }}" \
+            --build-workflow "${{ github.workflow }}"
+          python scripts/release_manifest.py verify \
+            --artifacts-dir artifacts/sbom
+
+      - name: Upload SBOM & manifest artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: cybersentinel-sbom-${{ github.sha }}
+          path: artifacts/sbom/
+          retention-days: 30

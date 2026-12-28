@@ -1,0 +1,92 @@
+name: Protected Versioned Release
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Build, Attest & Publish Release
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout tagged commit
+        uses: actions/checkout@v4
+
+      - name: Validate SemVer tag format
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if ! [[ "${TAG}" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "ERROR: Invalid SemVer tag: ${TAG}" >&2
+            exit 1
+          fi
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run Python regression checks
+        run: |
+          pip install -e ./packages/cybersentinel_core
+          pip install -r backend/requirements.txt
+          ruff check packages backend scripts/release_manifest.py scripts/offline_bundle.py
+          PYTHONPATH=backend pytest packages/cybersentinel_core/tests backend/tests -q
+
+      - name: Build frontend & verify tests
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run typecheck
+          npm test -- --run
+          npm run build
+
+      - name: Package SBOMs, frontend dist, and release manifest
+        run: |
+          mkdir -p dist-release/sbom
+          tar -czf dist-release/cybersentinel-frontend-${GITHUB_REF_NAME}.tar.gz -C frontend/dist .
+          python scripts/release_manifest.py sbom \
+            --repo-root . \
+            --out-dir dist-release/sbom \
+            --app-version "${GITHUB_REF_NAME}" \
+            --git-commit "${{ github.sha }}"
+          python scripts/release_manifest.py build \
+            --repo-root . \
+            --artifacts-dir dist-release \
+            --release-version "${GITHUB_REF_NAME}" \
+            --git-commit "${{ github.sha }}" \
+            --build-workflow "${{ github.workflow }}"
+          python scripts/release_manifest.py verify \
+            --artifacts-dir dist-release
+
+      - name: Attest build provenance (GitHub Artifact Attestations)
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist-release/cybersentinel-frontend-${{ github.ref_name }}.tar.gz
+            dist-release/release-manifest.json
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            dist-release/cybersentinel-frontend-${GITHUB_REF_NAME}.tar.gz \
+            dist-release/release-manifest.json \
+            dist-release/sbom/cybersentinel-python.cdx.json \
+            dist-release/sbom/cybersentinel-frontend.cdx.json \
+            --title "CyberSentinel Edge ${GITHUB_REF_NAME}" \
+            --generate-notes
