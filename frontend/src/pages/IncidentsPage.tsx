@@ -2,14 +2,16 @@ import { useQuery } from "@tanstack/react-query";
 import { FileWarning, RefreshCw } from "lucide-react";
 import { useMemo, useState } from "react";
 import { EmptyStatePanel } from "../components/EmptyStatePanel";
+import { IncidentDetailDrawer } from "../components/IncidentDetailDrawer";
 import { MetricCard } from "../components/MetricCard";
 import { SearchBar } from "../components/SearchBar";
 import { StatusBadge } from "../components/StatusBadge";
-import { fetchIncidents } from "../lib/api";
+import { fetchIncidents, IncidentItem } from "../lib/api";
 
 export function IncidentsPage() {
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
+  const [selectedIncident, setSelectedIncident] = useState<IncidentItem | null>(null);
 
   const incidents = useQuery({
     queryKey: ["incidents-list"],
@@ -133,8 +135,14 @@ export function IncidentsPage() {
             </thead>
             <tbody className="divide-y divide-soc-border">
               {filtered.map((inc) => (
-                <tr key={inc.id} className="hover:bg-soc-elevated/40">
-                  <td className="px-4 py-2.5 font-mono text-soc-cyan">{inc.case_number}</td>
+                <tr
+                  key={inc.id}
+                  onClick={() => setSelectedIncident(inc)}
+                  className="hover:bg-soc-elevated/40 cursor-pointer"
+                >
+                  <td className="px-4 py-2.5 font-mono text-soc-cyan hover:underline">
+                    {inc.case_number}
+                  </td>
                   <td className="px-4 py-2.5 text-soc-text">{inc.title}</td>
                   <td className="px-4 py-2.5">
                     <StatusBadge label={inc.severity} />
@@ -154,6 +162,11 @@ export function IncidentsPage() {
           </table>
         </section>
       )}
+
+      <IncidentDetailDrawer
+        incident={selectedIncident}
+        onClose={() => setSelectedIncident(null)}
+      />
     </div>
   );
 }

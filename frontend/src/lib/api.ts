@@ -316,3 +316,202 @@ export async function fetchModels(): Promise<ModelRegistryItem[]> {
   }
   return ItemsEnvelopeSchema(ModelRegistryItemSchema).parse(raw).items;
 }
+
+async function postJson(url: string, body: unknown): Promise<unknown> {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+    },
+    credentials: "include",
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    let detail = `HTTP ${response.status}`;
+    try {
+      const errBody = (await response.json()) as { detail?: string };
+      if (typeof errBody?.detail === "string" && errBody.detail.trim()) {
+        detail = errBody.detail;
+      }
+    } catch {
+      // keep HTTP status fallback
+    }
+    throw new Error(detail);
+  }
+  return response.json();
+}
+
+export const DetectionEvidenceSchema = z.object({
+  detection_id: z.string(),
+  evidence_tier: z.string(),
+  predicted_label: z.string(),
+  provenance: z.record(z.unknown()).optional(),
+  flagged_event: z
+    .object({
+      id: z.string(),
+      source_record_ref: z.string(),
+      ts_start_utc: z.string().nullable(),
+      src_ip: z.string().nullable(),
+      dst_ip: z.string().nullable(),
+      src_port: z.number().nullable(),
+      dst_port: z.number().nullable(),
+      protocol: z.string().nullable(),
+      direction: z.string().nullable(),
+      is_unidirectional: z.boolean().nullable(),
+      feature_profile: z.string().nullable(),
+      missing_features: z.array(z.string()).optional(),
+      feature_summary: z.record(z.unknown()).optional(),
+      protocol_meta: z.record(z.unknown()).optional(),
+    })
+    .nullable(),
+  ingestion_provenance: z
+    .object({
+      ingestion_job_id: z.string(),
+      source_format: z.string(),
+      extractor_tool: z.string().nullable(),
+      file_sha256: z.string(),
+      parquet_sha256: z.string().nullable(),
+      feature_profile: z.string().nullable(),
+    })
+    .nullable(),
+  linked_incidents: z.array(
+    z.object({
+      id: z.string(),
+      incident_id: z.string(),
+      evidence_sha256: z.string(),
+      description: z.string(),
+      linked_at: z.string().nullable(),
+    })
+  ),
+});
+
+export type DetectionEvidence = z.infer<typeof DetectionEvidenceSchema>;
+
+export const IncidentNoteSchema = z.object({
+  id: z.string(),
+  incident_id: z.string(),
+  author_id: z.string(),
+  note_markdown: z.string(),
+  created_at: z.string(),
+});
+
+export type IncidentNote = z.infer<typeof IncidentNoteSchema>;
+
+export const RecommendationSchema = z.object({
+  id: z.string(),
+  incident_id: z.string(),
+  action_type: z.string(),
+  target_ref: z.string(),
+  rationale: z.string(),
+  status: z.string(),
+  created_by: z.string().nullable().optional(),
+  created_at: z.string().nullable().optional(),
+  expires_at: z.string().nullable().optional(),
+  approved_by: z.string().nullable().optional(),
+  approved_at: z.string().nullable().optional(),
+  approval_comment: z.string().nullable().optional(),
+});
+
+export type Recommendation = z.infer<typeof RecommendationSchema>;
+
+export const TimelineEventSchema = z.object({
+  type: z.string(),
+  timestamp: z.string(),
+  actor_id: z.string().nullable().optional(),
+  summary: z.string(),
+  ref_id: z.string().optional(),
+});
+
+export type TimelineEvent = z.infer<typeof TimelineEventSchema>;
+
+export const IncidentAuditResponseSchema = z.object({
+  incident_id: z.string(),
+  chain_valid: z.boolean(),
+  total_chain_entries: z.number(),
+  first_broken_id: z.number().nullable(),
+  items: z.array(
+    z.object({
+      id: z.number(),
+      actor_user_id: z.string().nullable(),
+      action: z.string(),
+      outcome: z.string(),
+      details_json: z.record(z.unknown()).optional(),
+      prev_hash: z.string(),
+      entry_hash: z.string(),
+      created_at: z.string(),
+    })
+  ),
+});
+
+export type IncidentAuditResponse = z.infer<typeof IncidentAuditResponseSchema>;
+
+export async function fetchDetectionEvidence(detectionId: string): Promise<DetectionEvidence> {
+  return DetectionEvidenceSchema.parse(
+    await fetchJson(`/api/v1/detections/${encodeURIComponent(detectionId)}/evidence`)
+  );
+}
+
+export async function fetchIncidentNotes(incidentId: string): Promise<IncidentNote[]> {
+  return ItemsEnvelopeSchema(IncidentNoteSchema).parse(
+    await fetchJson(`/api/v1/incidents/${encodeURIComponent(incidentId)}/notes`)
+  ).items;
+}
+
+export async function addIncidentNote(
+  incidentId: string,
+  noteMarkdown: string
+): Promise<IncidentNote> {
+  return IncidentNoteSchema.parse(
+    await postJson(`/api/v1/incidents/${encodeURIComponent(incidentId)}/notes`, {
+      note_markdown: noteMarkdown,
+    })
+  );
+}
+
+export async function updateIncidentStatus(
+  incidentId: string,
+  status: string,
+  reason: string
+): Promise<IncidentItem> {
+  return IncidentItemSchema.parse(
+    await postJson(`/api/v1/incidents/${encodeURIComponent(incidentId)}/status`, {
+      status,
+      reason,
+    })
+  );
+}
+
+export async function fetchIncidentRecommendations(
+  incidentId: string
+): Promise<Recommendation[]> {
+  return ItemsEnvelopeSchema(RecommendationSchema).parse(
+    await fetchJson(`/api/v1/incidents/${encodeURIComponent(incidentId)}/recommendations`)
+  ).items;
+}
+
+export async function decideIncidentRecommendation(
+  incidentId: string,
+  recId: string,
+  decision: "approve" | "reject" | "cancel",
+  comment: string
+): Promise<Recommendation> {
+  return RecommendationSchema.parse(
+    await postJson(
+      `/api/v1/incidents/${encodeURIComponent(incidentId)}/recommendations/${encodeURIComponent(recId)}/decision`,
+      { decision, comment }
+    )
+  );
+}
+
+export async function fetchIncidentTimeline(incidentId: string): Promise<TimelineEvent[]> {
+  return z
+    .object({ incident_id: z.string(), events: z.array(TimelineEventSchema) })
+    .parse(await fetchJson(`/api/v1/incidents/${encodeURIComponent(incidentId)}/timeline`)).events;
+}
+
+export async function fetchIncidentAudit(incidentId: string): Promise<IncidentAuditResponse> {
+  return IncidentAuditResponseSchema.parse(
+    await fetchJson(`/api/v1/incidents/${encodeURIComponent(incidentId)}/audit`)
+  );
+}
