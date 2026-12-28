@@ -11,6 +11,7 @@ from app.api.auth import router as auth_router
 from app.api.detections import router as detections_router
 from app.api.episodes import router as episodes_router
 from app.api.explanations import router as explanations_router
+from app.api.forecasts import router as forecasts_router
 from app.api.incidents import router as incidents_router
 from app.api.ingestion import router as ingestion_router
 from app.api.models import router as models_router
@@ -51,6 +52,7 @@ def create_app() -> FastAPI:
     app.include_router(episodes_router)
     app.include_router(models_router)
     app.include_router(temporal_router)
+    app.include_router(forecasts_router)
 
     @app.get("/api/v1/health", tags=["system"])
     def health(db: Session = Depends(get_db)) -> dict:

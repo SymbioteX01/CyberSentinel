@@ -838,3 +838,142 @@ class ResponseRecommendation(Base):
             name="ck_response_rec_status",
         ),
     )
+
+
+# ---------------------------------------------------------------------------
+# 3.6 Predictive Escalation Intelligence — D4.1 (4 Tables: #26-#29)
+# ---------------------------------------------------------------------------
+
+
+class EscalationForecast(Base):
+    __tablename__ = "escalation_forecasts"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
+    owner_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    episode_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("episodes.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    model_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("ml_models.id", ondelete="SET NULL"), nullable=True
+    )
+    model_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    feature_schema_version: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="escalation_v1"
+    )
+    observation_cutoff_utc: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, index=True
+    )
+    status: Mapped[str] = mapped_column(String(48), nullable=False, index=True)
+    p_15m: Mapped[float | None] = mapped_column(Float, nullable=True)
+    p_30m: Mapped[float | None] = mapped_column(Float, nullable=True)
+    p_60m: Mapped[float | None] = mapped_column(Float, nullable=True)
+    uncertainty_json: Mapped[dict] = mapped_column(JSONBCompat(), nullable=False, default=dict)
+    ood_status: Mapped[str] = mapped_column(String(32), nullable=False, default="not_evaluated")
+    ood_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    data_completeness: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    evidence_refs_json: Mapped[list] = mapped_column(JSONBCompat(), nullable=False, default=list)
+    provenance_json: Mapped[dict] = mapped_column(JSONBCompat(), nullable=False, default=dict)
+    idempotency_key: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, index=True
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ("
+            "'FORECAST_AVAILABLE', 'INSUFFICIENT_TRAINING_DATA', "
+            "'INSUFFICIENT_OBSERVATION_HISTORY', 'INSUFFICIENT_FEATURE_COMPLETENESS', "
+            "'OUT_OF_DISTRIBUTION', 'MODEL_NOT_APPROVED', "
+            "'MODEL_VERSION_UNAVAILABLE', 'FORECAST_FAILED'"
+            ")",
+            name="ck_escalation_forecasts_status",
+        ),
+        CheckConstraint(
+            "(p_15m IS NULL AND p_30m IS NULL AND p_60m IS NULL) OR "
+            "(p_15m >= 0.0 AND p_15m <= p_30m AND p_30m <= p_60m AND p_60m <= 1.0)",
+            name="ck_escalation_forecasts_monotonic",
+        ),
+        Index("ix_escalation_forecasts_owner_status", "owner_id", "status", "created_at"),
+    )
+
+
+class EscalationForecastFeature(Base):
+    __tablename__ = "escalation_forecast_features"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
+    forecast_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("escalation_forecasts.id", ondelete="CASCADE"), nullable=False, unique=True
+    )
+    feature_schema_version: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="escalation_v1"
+    )
+    feature_values_json: Mapped[dict] = mapped_column(JSONBCompat(), nullable=False, default=dict)
+    missingness_json: Mapped[dict] = mapped_column(JSONBCompat(), nullable=False, default=dict)
+    observation_cutoff_utc: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    feature_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+
+class EscalationForecastExplanation(Base):
+    __tablename__ = "escalation_forecast_explanations"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
+    forecast_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("escalation_forecasts.id", ondelete="CASCADE"), nullable=False, unique=True
+    )
+    explanation_method: Mapped[str] = mapped_column(String(48), nullable=False)
+    explanation_status: Mapped[str] = mapped_column(String(32), nullable=False)
+    output_space: Mapped[str] = mapped_column(String(32), nullable=False, default="log_odds")
+    contributions_json: Mapped[list] = mapped_column(JSONBCompat(), nullable=False, default=list)
+    limitations_json: Mapped[list] = mapped_column(JSONBCompat(), nullable=False, default=list)
+    provenance_json: Mapped[dict] = mapped_column(JSONBCompat(), nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+
+class EscalationModelEvaluation(Base):
+    __tablename__ = "escalation_model_evaluations"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
+    model_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("ml_models.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    dataset_version: Mapped[str] = mapped_column(String(128), nullable=False)
+    feature_schema_version: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="escalation_v1"
+    )
+    split_manifest_json: Mapped[dict] = mapped_column(JSONBCompat(), nullable=False, default=dict)
+    embargo_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
+    horizon_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
+    sample_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    positive_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    brier_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    brier_skill_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    ece: Mapped[float | None] = mapped_column(Float, nullable=True)
+    roc_auc: Mapped[float | None] = mapped_column(Float, nullable=True)
+    pr_auc: Mapped[float | None] = mapped_column(Float, nullable=True)
+    precision: Mapped[float | None] = mapped_column(Float, nullable=True)
+    recall: Mapped[float | None] = mapped_column(Float, nullable=True)
+    f1: Mapped[float | None] = mapped_column(Float, nullable=True)
+    fpr_at_80_recall: Mapped[float | None] = mapped_column(Float, nullable=True)
+    baseline_comparison_json: Mapped[dict] = mapped_column(
+        JSONBCompat(), nullable=False, default=dict
+    )
+    reliability_diagram_json: Mapped[list] = mapped_column(
+        JSONBCompat(), nullable=False, default=list
+    )
+    evaluated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+    __table_args__ = (
+        CheckConstraint("horizon_minutes IN (15, 30, 60)", name="ck_esc_eval_horizon"),
+        CheckConstraint("embargo_minutes >= 90", name="ck_esc_eval_embargo"),
+    )

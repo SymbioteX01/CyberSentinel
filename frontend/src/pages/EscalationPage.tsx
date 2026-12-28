@@ -4,6 +4,8 @@ import { useState } from "react";
 import { EmptyStatePanel } from "../components/EmptyStatePanel";
 import {
   fetchFlowSummary,
+  fetchForecastReadiness,
+  fetchForecasts,
   fetchIngestionJobs,
   fetchProtocolDistribution,
   fetchTopEndpoints,
@@ -41,6 +43,18 @@ export function EscalationPage() {
     retry: false,
   });
 
+  const readiness = useQuery({
+    queryKey: ["forecast-readiness"],
+    queryFn: fetchForecastReadiness,
+    retry: false,
+  });
+
+  const forecasts = useQuery({
+    queryKey: ["forecasts-list"],
+    queryFn: () => fetchForecasts(20),
+    retry: false,
+  });
+
   return (
     <div className="space-y-6">
       <header>
@@ -48,14 +62,108 @@ export function EscalationPage() {
           Traffic &amp; Short-Horizon Escalation
         </h1>
         <p className="text-xs text-soc-muted mt-1">
-          Read-only DuckDB analytics over published Parquet datasets. Short-horizon escalation scoring is scheduled for Phase 6.
+          Read-only DuckDB analytics over published Parquet datasets and D4.1 predictive escalation intelligence (15m / 30m / 60m advisory horizons).
         </p>
       </header>
 
       <div className="rounded-lg border border-soc-amber/30 bg-soc-amber/5 p-4 text-xs text-soc-text">
-        <strong className="text-soc-amber">Epistemic Notice:</strong> Analytics below reflect raw
-        published flow telemetry only—no attack labels or forecasting models are applied yet.
+        <strong className="text-soc-amber">Epistemic Notice:</strong> Escalation forecasts are
+        probabilistic advisory signals—never confirmed attacks or automated response triggers.
+        Probabilities are withheld whenever training data, feature completeness, or OOD gates fail.
       </div>
+
+      <section className="rounded-lg border border-soc-border bg-soc-surface p-4 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-xs font-semibold text-soc-text">
+            D4.1 Predictive Escalation Readiness
+          </h2>
+          <span className="rounded border border-soc-border px-2 py-0.5 font-mono text-[11px] text-soc-amber">
+            {readiness.data?.status ?? "UNAVAILABLE"}
+          </span>
+        </div>
+
+        {readiness.data ? (
+          <div className="space-y-3 text-xs">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="rounded border border-soc-border bg-soc-bg p-2.5">
+                <p className="text-soc-muted">Labeled Episodes</p>
+                <p className="font-mono text-sm font-semibold text-soc-text">
+                  {readiness.data.counts.distinct_labeled_episodes} /{" "}
+                  {readiness.data.thresholds.min_total_episodes}
+                </p>
+              </div>
+              <div className="rounded border border-soc-border bg-soc-bg p-2.5">
+                <p className="text-soc-muted">Observed Escalation</p>
+                <p className="font-mono text-sm font-semibold text-soc-text">
+                  {readiness.data.counts.observed_escalation} /{" "}
+                  {readiness.data.thresholds.min_positive_episodes}
+                </p>
+              </div>
+              <div className="rounded border border-soc-border bg-soc-bg p-2.5">
+                <p className="text-soc-muted">Approved Models</p>
+                <p className="font-mono text-sm font-semibold text-soc-text">
+                  {readiness.data.counts.approved_escalation_models}
+                </p>
+              </div>
+              <div className="rounded border border-soc-border bg-soc-bg p-2.5">
+                <p className="text-soc-muted">Embargo Policy</p>
+                <p className="font-mono text-sm font-semibold text-soc-cyan">
+                  {readiness.data.required_embargo_minutes} min
+                </p>
+              </div>
+            </div>
+
+            {readiness.data.blockers.length > 0 && (
+              <div className="rounded border border-soc-amber/30 bg-soc-amber/5 p-3 text-[11px] text-soc-muted">
+                <p className="font-semibold text-soc-amber mb-1">
+                  Production Approval Blocked (No Fabricated Risk Scores):
+                </p>
+                <ul className="list-disc pl-4 space-y-0.5 font-mono">
+                  {readiness.data.blockers.map((b) => (
+                    <li key={b}>{b}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        ) : (
+          <p className="text-xs text-soc-muted">
+            Sign in to query live D4.1 dataset and model readiness from{" "}
+            <code className="font-mono">/api/v1/forecasts/readiness</code>.
+          </p>
+        )}
+
+        {forecasts.data && forecasts.data.items.length > 0 && (
+          <div className="overflow-x-auto pt-2">
+            <table className="w-full text-left text-xs font-mono">
+              <thead className="text-soc-muted border-b border-soc-border">
+                <tr>
+                  <th className="py-1.5 pr-3">Episode</th>
+                  <th className="py-1.5 pr-3">Status</th>
+                  <th className="py-1.5 pr-3">15m</th>
+                  <th className="py-1.5 pr-3">30m</th>
+                  <th className="py-1.5 pr-3">60m</th>
+                  <th className="py-1.5 pr-3">Completeness</th>
+                  <th className="py-1.5">OOD</th>
+                </tr>
+              </thead>
+              <tbody>
+                {forecasts.data.items.map((f) => (
+                  <tr key={f.id} className="border-b border-soc-border/40">
+                    <td className="py-1.5 pr-3">{f.episode_id.slice(0, 8)}</td>
+                    <td className="py-1.5 pr-3 text-soc-amber">{f.status}</td>
+                    <td className="py-1.5 pr-3">{f.p_15m !== null ? `${(f.p_15m * 100).toFixed(1)}%` : "—"}</td>
+                    <td className="py-1.5 pr-3">{f.p_30m !== null ? `${(f.p_30m * 100).toFixed(1)}%` : "—"}</td>
+                    <td className="py-1.5 pr-3">{f.p_60m !== null ? `${(f.p_60m * 100).toFixed(1)}%` : "—"}</td>
+                    <td className="py-1.5 pr-3">{(f.data_completeness * 100).toFixed(0)}%</td>
+                    <td className="py-1.5">{f.ood_status}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
 
       {completed.length > 0 && (
         <div className="flex items-center gap-3 text-xs">
