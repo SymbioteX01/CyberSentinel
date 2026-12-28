@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 import uuid
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 
 from cybersentinel_core import (
@@ -24,6 +24,7 @@ from cybersentinel_core import (
 )
 
 from app.services.streaming_parser import ParsedRecord
+from app.services.timestamps import TimestampError, parse_event_timestamp
 
 FEATURE_SCHEMA_VERSION = "cnes_v1"
 
@@ -122,15 +123,31 @@ def _map_conn_state_group(raw: Any) -> str | None:
     return "other"
 
 
-def _epoch_to_iso(val: Any, errors: list[str]) -> str | None:
-    ts = _to_float(val, "ts", errors)
-    if ts is None:
+def _parse_source_timestamp(
+    val: Any,
+    *,
+    meta: dict[str, Any],
+    errors: list[str],
+    unit: str | None = None,
+    dayfirst: bool | None = None,
+    source_tz: str | None = None,
+) -> str | None:
+    """Strictly parse event time to UTC ISO-8601. Never substitutes wall-clock/ingestion time."""
+    if val is None or val == "" or val == "-":
         return None
     try:
-        return datetime.fromtimestamp(ts, tz=UTC).isoformat()
-    except (OSError, OverflowError, ValueError):
-        errors.append("invalid_epoch:ts")
+        parsed = parse_event_timestamp(
+            val, unit=unit, dayfirst=dayfirst, source_tz=source_tz
+        )
+    except TimestampError as exc:
+        errors.append(f"timestamp:{exc.code}")
+        meta["timestamp_raw"] = truncate_untrusted_telemetry(str(val), 64)
+        meta["timestamp_error"] = exc.code
         return None
+    meta["timestamp_raw"] = truncate_untrusted_telemetry(parsed.raw_value, 64)
+    meta["timestamp_format"] = parsed.source_format
+    meta["timestamp_had_timezone"] = parsed.had_timezone
+    return parsed.iso_utc
 
 
 def _build_derived_features(
@@ -238,7 +255,14 @@ def _finalize_record(
     )
 
 
-def _normalize_zeek(ingestion_id: uuid.UUID, record: ParsedRecord) -> NormalizedEventRecord:
+def _normalize_zeek(
+    ingestion_id: uuid.UUID,
+    record: ParsedRecord,
+    *,
+    timestamp_unit: str | None = None,
+    timestamp_dayfirst: bool | None = None,
+    timestamp_source_tz: str | None = None,
+) -> NormalizedEventRecord:
     raw = record.raw_fields
     errors: list[str] = []
 
@@ -277,7 +301,14 @@ def _normalize_zeek(ingestion_id: uuid.UUID, record: ParsedRecord) -> Normalized
     return _finalize_record(
         ingestion_id=ingestion_id,
         record=record,
-        ts_start_utc=_epoch_to_iso(raw.get("ts"), errors),
+        ts_start_utc=_parse_source_timestamp(
+            raw.get("ts"),
+            meta=meta,
+            errors=errors,
+            unit=timestamp_unit,
+            dayfirst=timestamp_dayfirst,
+            source_tz=timestamp_source_tz,
+        ),
         src_ip=str(raw.get("id.orig_h")) if raw.get("id.orig_h") else None,
         dst_ip=str(raw.get("id.resp_h")) if raw.get("id.resp_h") else None,
         src_port=_to_int(raw.get("id.orig_p"), "id.orig_p", errors),
@@ -290,7 +321,14 @@ def _normalize_zeek(ingestion_id: uuid.UUID, record: ParsedRecord) -> Normalized
     )
 
 
-def _normalize_suricata(ingestion_id: uuid.UUID, record: ParsedRecord) -> NormalizedEventRecord:
+def _normalize_suricata(
+    ingestion_id: uuid.UUID,
+    record: ParsedRecord,
+    *,
+    timestamp_unit: str | None = None,
+    timestamp_dayfirst: bool | None = None,
+    timestamp_source_tz: str | None = None,
+) -> NormalizedEventRecord:
     raw = record.raw_fields
     errors: list[str] = []
     flow = raw.get("flow") if isinstance(raw.get("flow"), dict) else {}
@@ -337,9 +375,14 @@ def _normalize_suricata(ingestion_id: uuid.UUID, record: ParsedRecord) -> Normal
     return _finalize_record(
         ingestion_id=ingestion_id,
         record=record,
-        ts_start_utc=truncate_untrusted_telemetry(str(raw.get("timestamp")), 64)
-        if raw.get("timestamp")
-        else None,
+        ts_start_utc=_parse_source_timestamp(
+            raw.get("timestamp"),
+            meta=meta,
+            errors=errors,
+            unit=timestamp_unit,
+            dayfirst=timestamp_dayfirst,
+            source_tz=timestamp_source_tz,
+        ),
         src_ip=str(raw.get("src_ip")) if raw.get("src_ip") else None,
         dst_ip=str(raw.get("dest_ip")) if raw.get("dest_ip") else None,
         src_port=_to_int(raw.get("src_port"), "src_port", errors),
@@ -360,7 +403,14 @@ def _pick(raw: dict[str, Any], *keys: str) -> Any:
     return None
 
 
-def _normalize_csv(ingestion_id: uuid.UUID, record: ParsedRecord) -> NormalizedEventRecord:
+def _normalize_csv(
+    ingestion_id: uuid.UUID,
+    record: ParsedRecord,
+    *,
+    timestamp_unit: str | None = None,
+    timestamp_dayfirst: bool | None = None,
+    timestamp_source_tz: str | None = None,
+) -> NormalizedEventRecord:
     raw = record.raw_fields
     errors: list[str] = []
 
@@ -434,11 +484,19 @@ def _normalize_csv(ingestion_id: uuid.UUID, record: ParsedRecord) -> NormalizedE
     src_ip_val = _pick(raw, "src_ip", "source ip", "srcip", "saddr")
     dst_ip_val = _pick(raw, "dst_ip", "destination ip", "dstip", "daddr")
     ts_val = _pick(raw, "ts_start_utc", "timestamp", "stime")
+    meta: dict[str, Any] = {}
 
     return _finalize_record(
         ingestion_id=ingestion_id,
         record=record,
-        ts_start_utc=truncate_untrusted_telemetry(str(ts_val), 64) if ts_val else None,
+        ts_start_utc=_parse_source_timestamp(
+            ts_val,
+            meta=meta,
+            errors=errors,
+            unit=timestamp_unit,
+            dayfirst=timestamp_dayfirst,
+            source_tz=timestamp_source_tz,
+        ),
         src_ip=str(src_ip_val) if src_ip_val else None,
         dst_ip=str(dst_ip_val) if dst_ip_val else None,
         src_port=_to_int(_pick(raw, "src_port", "source port", "sport"), "src_port", errors),
@@ -446,17 +504,42 @@ def _normalize_csv(ingestion_id: uuid.UUID, record: ParsedRecord) -> NormalizedE
         protocol_raw=proto,
         direction="unidirectional" if is_unidir else "unknown",
         features=features,
-        protocol_meta={},
+        protocol_meta=meta,
         errors=errors,
     )
 
 
-def normalize_record(ingestion_id: uuid.UUID, record: ParsedRecord) -> NormalizedEventRecord:
+def normalize_record(
+    ingestion_id: uuid.UUID,
+    record: ParsedRecord,
+    *,
+    timestamp_unit: str | None = None,
+    timestamp_dayfirst: bool | None = None,
+    timestamp_source_tz: str | None = None,
+) -> NormalizedEventRecord:
     """Normalize a single ParsedRecord into canonical CNES v1 without zero-filling missingness."""
     if record.source_format == SourceFormat.ZEEK_JSON:
-        return _normalize_zeek(ingestion_id, record)
+        return _normalize_zeek(
+            ingestion_id,
+            record,
+            timestamp_unit=timestamp_unit,
+            timestamp_dayfirst=timestamp_dayfirst,
+            timestamp_source_tz=timestamp_source_tz,
+        )
     if record.source_format == SourceFormat.SURICATA_EVE:
-        return _normalize_suricata(ingestion_id, record)
+        return _normalize_suricata(
+            ingestion_id,
+            record,
+            timestamp_unit=timestamp_unit,
+            timestamp_dayfirst=timestamp_dayfirst,
+            timestamp_source_tz=timestamp_source_tz,
+        )
     if record.source_format == SourceFormat.CSV:
-        return _normalize_csv(ingestion_id, record)
+        return _normalize_csv(
+            ingestion_id,
+            record,
+            timestamp_unit=timestamp_unit,
+            timestamp_dayfirst=timestamp_dayfirst,
+            timestamp_source_tz=timestamp_source_tz,
+        )
     raise ValueError(f"Unsupported source format for normalization: {record.source_format}")
