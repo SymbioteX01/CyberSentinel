@@ -268,6 +268,43 @@ class EntityWindowState(Base):
     )
 
 
+class TemporalEventReceipt(Base):
+    """Durable, tenant-scoped deduplication receipt for temporal window updates (D3.5)."""
+
+    __tablename__ = "temporal_event_receipts"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
+    owner_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    ingestion_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("ingestion_jobs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    entity_key: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    window_seconds: Mapped[int] = mapped_column(Integer, nullable=False)
+    window_start_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    event_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    received_at_utc: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "owner_id",
+            "ingestion_id",
+            "entity_key",
+            "window_seconds",
+            "window_start_utc",
+            "event_hash",
+            name="uq_temporal_event_receipt",
+        ),
+        CheckConstraint(
+            "window_seconds IN (60, 300, 900, 3600)",
+            name="ck_temporal_event_receipt_window_seconds",
+        ),
+    )
+
+
 class EscalationAnnotation(Base):
     __tablename__ = "escalation_annotations"
 
