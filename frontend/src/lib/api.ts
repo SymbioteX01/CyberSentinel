@@ -141,3 +141,66 @@ export async function fetchTopEndpoints(
     )
   );
 }
+
+export const ForecastReadinessSchema = z.object({
+  schema_version: z.string(),
+  status: z.string(),
+  production_approval_allowed: z.boolean(),
+  required_embargo_minutes: z.number(),
+  counts: z.object({
+    episodes_total: z.number(),
+    entity_window_states_total: z.number(),
+    annotations_total: z.number(),
+    distinct_labeled_episodes: z.number(),
+    observed_escalation: z.number(),
+    no_observed_escalation: z.number(),
+    unknown_insufficient_evidence: z.number(),
+    distinct_annotated_entities: z.number(),
+    approved_escalation_models: z.number(),
+  }),
+  thresholds: z.object({
+    min_total_episodes: z.number(),
+    min_positive_episodes: z.number(),
+    min_negative_episodes: z.number(),
+    min_distinct_entities: z.number(),
+    min_observation_coverage_minutes: z.number(),
+    min_embargo_minutes: z.number(),
+  }),
+  blockers: z.array(z.string()),
+});
+
+export type ForecastReadiness = z.infer<typeof ForecastReadinessSchema>;
+
+export const EscalationForecastItemSchema = z.object({
+  id: z.string(),
+  episode_id: z.string(),
+  model_version: z.string().nullable(),
+  feature_schema_version: z.string(),
+  observation_cutoff_utc: z.string(),
+  status: z.string(),
+  p_15m: z.number().nullable(),
+  p_30m: z.number().nullable(),
+  p_60m: z.number().nullable(),
+  ood_status: z.string(),
+  ood_score: z.number().nullable(),
+  data_completeness: z.number(),
+  created_at: z.string(),
+});
+
+export const ForecastListSchema = z.object({
+  items: z.array(EscalationForecastItemSchema),
+  limit: z.number(),
+  offset: z.number(),
+});
+
+export type EscalationForecastItem = z.infer<typeof EscalationForecastItemSchema>;
+
+export async function fetchForecastReadiness(): Promise<ForecastReadiness> {
+  return ForecastReadinessSchema.parse(await fetchJson("/api/v1/forecasts/readiness"));
+}
+
+export async function fetchForecasts(limit = 20): Promise<{ items: EscalationForecastItem[] }> {
+  return ForecastListSchema.parse(
+    await fetchJson(`/api/v1/forecasts?limit=${encodeURIComponent(String(limit))}`)
+  );
+}
