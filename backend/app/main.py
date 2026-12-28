@@ -20,7 +20,11 @@ from app.api.threat_intel import router as threat_intel_router
 from app.core.config import get_settings
 from app.core.db import check_db_ready, get_db
 from app.core.errors import register_error_handlers
-from app.core.middleware import SecurityHeadersMiddleware
+from app.core.middleware import (
+    RateLimitMiddleware,
+    RequestSizeLimitMiddleware,
+    SecurityHeadersMiddleware,
+)
 
 
 def create_app() -> FastAPI:
@@ -35,6 +39,12 @@ def create_app() -> FastAPI:
     )
 
     app.add_middleware(SecurityHeadersMiddleware)
+    app.add_middleware(RequestSizeLimitMiddleware)
+    if settings.cs_env == "production":
+        app.add_middleware(
+            RateLimitMiddleware,
+            requests_per_minute=settings.rate_limit_requests_per_minute,
+        )
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins_list,
