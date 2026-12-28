@@ -29,43 +29,106 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         return response
 
 
-class RequestSizeLimitMiddleware(BaseHTTPMiddleware):
-    """Reject oversized non-upload API requests via Content-Length before buffering into RAM."""
+class _BodyTooLargeError(Exception):
+    """Raised internally when streamed/chunked ASGI request body exceeds max_bytes."""
+
+
+class RequestSizeLimitMiddleware:
+    """Pure ASGI middleware bounding BOTH Content-Length and chunked/streamed request bodies.
+
+    - Rejects oversized Content-Length before reading any body bytes.
+    - Wraps ASGI `receive()` to count streamed bytes incrementally without unbounded buffering.
+    - Exempts streaming upload route `/api/v1/ingestion/uploads` (which enforces its own ceiling).
+    """
 
     def __init__(self, app, max_bytes: int = _DEFAULT_JSON_MAX_BYTES) -> None:
-        super().__init__(app)
+        self.app = app
         self.max_bytes = max_bytes
 
-    async def dispatch(self, request: Request, call_next) -> Response:
-        if (
-            request.url.path.startswith("/api/")
-            and not request.url.path.startswith(_STREAMING_UPLOAD_PREFIX)
-        ):
-            cl = request.headers.get("content-length")
-            if cl is not None:
-                try:
-                    size = int(cl)
-                except ValueError:
-                    return JSONResponse(
-                        status_code=400,
-                        content={
-                            "type": "about:blank",
-                            "title": "Invalid Content-Length",
-                            "status": 400,
-                            "detail": "Malformed Content-Length header",
-                        },
-                    )
-                if size > self.max_bytes:
-                    return JSONResponse(
-                        status_code=413,
-                        content={
-                            "type": "about:blank",
-                            "title": "Payload Too Large",
-                            "status": 413,
-                            "detail": f"Request body exceeds maximum allowed size ({self.max_bytes} bytes)",
-                        },
-                    )
-        return await call_next(request)
+    @staticmethod
+    async def _send_json_error(send, status_code: int, title: str, detail: str) -> None:
+        import json
+
+        payload = json.dumps(
+            {
+                "type": "about:blank",
+                "title": title,
+                "status": status_code,
+                "detail": detail,
+            }
+        ).encode("utf-8")
+        await send(
+            {
+                "type": "http.response.start",
+                "status": status_code,
+                "headers": [
+                    (b"content-type", b"application/problem+json"),
+                    (b"content-length", str(len(payload)).encode("ascii")),
+                ],
+            }
+        )
+        await send({"type": "http.response.body", "body": payload})
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        path: str = scope.get("path", "")
+        if not path.startswith("/api/") or path.startswith(_STREAMING_UPLOAD_PREFIX):
+            await self.app(scope, receive, send)
+            return
+
+        headers = {k.lower(): v for k, v in scope.get("headers", ())}
+        raw_cl = headers.get(b"content-length")
+        if raw_cl is not None:
+            try:
+                declared_size = int(raw_cl.decode("ascii"))
+                if declared_size < 0:
+                    raise ValueError("negative")
+            except (UnicodeDecodeError, ValueError):
+                await self._send_json_error(
+                    send, 400, "Invalid Content-Length", "Malformed Content-Length header"
+                )
+                return
+            if declared_size > self.max_bytes:
+                await self._send_json_error(
+                    send,
+                    413,
+                    "Payload Too Large",
+                    f"Request body exceeds maximum allowed size ({self.max_bytes} bytes)",
+                )
+                return
+
+        received_bytes = 0
+        response_started = False
+
+        async def _guarded_send(message) -> None:
+            nonlocal response_started
+            if message["type"] == "http.response.start":
+                response_started = True
+            await send(message)
+
+        async def _bounded_receive():
+            nonlocal received_bytes
+            message = await receive()
+            if message["type"] == "http.request":
+                chunk = message.get("body", b"")
+                received_bytes += len(chunk)
+                if received_bytes > self.max_bytes:
+                    raise _BodyTooLargeError()
+            return message
+
+        try:
+            await self.app(scope, _bounded_receive, _guarded_send)
+        except _BodyTooLargeError:
+            if not response_started:
+                await self._send_json_error(
+                    send,
+                    413,
+                    "Payload Too Large",
+                    f"Request body exceeds maximum allowed size ({self.max_bytes} bytes)",
+                )
 
 
 class RateLimitMiddleware(BaseHTTPMiddleware):

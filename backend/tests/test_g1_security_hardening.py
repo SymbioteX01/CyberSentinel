@@ -172,3 +172,80 @@ def test_sandbox_output_rejects_hardlink_and_malicious_status_metadata(tmp_path:
             max_line_bytes=4096,
             max_records=100,
         )
+
+
+@pytest.mark.anyio
+async def test_request_size_limit_chunked_missing_content_length_and_boundary():
+    """Verify pure-ASGI RequestSizeLimitMiddleware bounds chunked bodies with no Content-Length."""
+    import json
+
+    from starlette.applications import Starlette
+    from starlette.responses import JSONResponse
+    from starlette.routing import Route
+
+    async def echo(request):
+        body = await request.body()
+        return JSONResponse({"len": len(body)})
+
+    async def upload(request):
+        body = await request.body()
+        return JSONResponse({"len": len(body)})
+
+    app = Starlette(
+        routes=[
+            Route("/api/v1/echo", echo, methods=["POST"]),
+            Route("/api/v1/ingestion/uploads", upload, methods=["POST"]),
+        ]
+    )
+    app.add_middleware(RequestSizeLimitMiddleware, max_bytes=100)
+
+    async def _invoke(path: str, chunks: list[bytes], headers: list[tuple[bytes, bytes]] | None = None):
+        sent: list[dict] = []
+        idx = 0
+
+        async def receive():
+            nonlocal idx
+            if idx < len(chunks):
+                chunk = chunks[idx]
+                idx += 1
+                return {"type": "http.request", "body": chunk, "more_body": idx < len(chunks)}
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(msg):
+            sent.append(msg)
+
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": path,
+            "raw_path": path.encode("ascii"),
+            "query_string": b"",
+            "headers": headers or [],
+            "client": ("127.0.0.1", 12345),
+            "server": ("testserver", 80),
+        }
+        await app(scope, receive, send)
+        start = next(m for m in sent if m["type"] == "http.response.start")
+        body = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
+        return start["status"], body
+
+    # 1. Boundary size (exact 100 bytes, no Content-Length, multiple chunks) -> 200
+    st_ok, body_ok = await _invoke("/api/v1/echo", [b"a" * 40, b"b" * 60])
+    assert st_ok == 200 and json.loads(body_ok)["len"] == 100
+
+    # 2. Chunked oversized without Content-Length (101 bytes across 3 chunks) -> 413 RFC 7807
+    st_big, body_big = await _invoke("/api/v1/echo", [b"a" * 40, b"b" * 40, b"c" * 21])
+    assert st_big == 413
+    err = json.loads(body_big)
+    assert err["status"] == 413 and err["title"] == "Payload Too Large"
+
+    # 3. Malformed Content-Length -> 400
+    st_bad, _ = await _invoke("/api/v1/echo", [b"{}"], [(b"content-length", b"notanumber")])
+    assert st_bad == 400
+
+    # 4. Streaming upload endpoint is exempt (>100 bytes passes through)
+    st_up, body_up = await _invoke("/api/v1/ingestion/uploads", [b"z" * 150, b"y" * 50])
+    assert st_up == 200 and json.loads(body_up)["len"] == 200
