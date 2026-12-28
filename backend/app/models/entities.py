@@ -977,3 +977,72 @@ class EscalationModelEvaluation(Base):
         CheckConstraint("horizon_minutes IN (15, 30, 60)", name="ck_esc_eval_horizon"),
         CheckConstraint("embargo_minutes >= 90", name="ck_esc_eval_embargo"),
     )
+
+
+# ---------------------------------------------------------------------------
+# 3.7 Predictive Monitoring & Governance — D4.3 (2 Tables: #30-#31)
+# ---------------------------------------------------------------------------
+
+
+class ModelMonitoringRun(Base):
+    __tablename__ = "model_monitoring_runs"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
+    owner_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    model_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("ml_models.id", ondelete="SET NULL"), nullable=True
+    )
+    feature_schema_version: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="escalation_v1"
+    )
+    overall_status: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    calibration_status: Mapped[str] = mapped_column(String(32), nullable=False)
+    drift_status: Mapped[str] = mapped_column(String(32), nullable=False)
+    coverage_status: Mapped[str] = mapped_column(String(32), nullable=False)
+    performance_status: Mapped[str] = mapped_column(String(32), nullable=False)
+    calibration_json: Mapped[dict] = mapped_column(JSONBCompat(), nullable=False, default=dict)
+    drift_json: Mapped[dict] = mapped_column(JSONBCompat(), nullable=False, default=dict)
+    coverage_json: Mapped[dict] = mapped_column(JSONBCompat(), nullable=False, default=dict)
+    performance_json: Mapped[dict] = mapped_column(JSONBCompat(), nullable=False, default=dict)
+    provenance_json: Mapped[dict] = mapped_column(JSONBCompat(), nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, index=True
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "overall_status IN ('HEALTHY', 'WARNING', 'DEGRADED', 'CRITICAL', "
+            "'INSUFFICIENT_EVIDENCE', 'MONITORING_UNAVAILABLE')",
+            name="ck_model_monitoring_overall_status",
+        ),
+    )
+
+
+class ModelGovernanceEvent(Base):
+    __tablename__ = "model_governance_events"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
+    model_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("ml_models.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    previous_active_model_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("ml_models.id", ondelete="SET NULL"), nullable=True
+    )
+    action: Mapped[str] = mapped_column(String(32), nullable=False)
+    actor_user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    evaluation_ref_json: Mapped[dict] = mapped_column(JSONBCompat(), nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, index=True
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "action IN ('approved', 'rolled_back', 'revoked', 'activated', 'comparison_recorded')",
+            name="ck_model_governance_action",
+        ),
+    )

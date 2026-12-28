@@ -204,3 +204,22 @@ export async function fetchForecasts(limit = 20): Promise<{ items: EscalationFor
     await fetchJson(`/api/v1/forecasts?limit=${encodeURIComponent(String(limit))}`)
   );
 }
+
+export const MonitoringOverviewSchema = z.object({
+  overall_status: z.string(),
+  calibration_status: z.string(),
+  drift_status: z.string(),
+  coverage_status: z.string(),
+  performance_status: z.string(),
+  calibration_sample_count: z.number(),
+  last_monitoring_run_at: z.string().nullable(),
+  note: z.string(),
+});
+
+export type MonitoringOverview = z.infer<typeof MonitoringOverviewSchema>;
+
+export async function fetchMonitoringOverview(): Promise<MonitoringOverview> {
+  return MonitoringOverviewSchema.parse(
+    await fetchJson("/api/v1/forecasts/monitoring/overview")
+  );
+}

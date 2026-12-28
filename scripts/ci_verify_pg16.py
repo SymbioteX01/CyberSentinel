@@ -106,11 +106,11 @@ def main() -> None:
     cur0 = _run_alembic(["current"], env)
     assert cur0.returncode == 0, f"alembic current failed: {cur0.stderr}"
 
-    # 2. Fresh upgrade head (0001 -> ... -> 0011)
+    # 2. Fresh upgrade head (0001 -> ... -> 0012)
     up1 = _run_alembic(["upgrade", "head"], env)
     assert up1.returncode == 0, f"alembic upgrade head failed: {up1.stderr}"
     cur1 = _run_alembic(["current"], env)
-    assert "0011_predictive_escalation_d41" in cur1.stdout
+    assert "0012_predictive_monitoring_d43" in cur1.stdout
 
     mig_eng = create_engine(mig_url, future=True)
     with mig_eng.connect() as conn:
@@ -124,6 +124,8 @@ def main() -> None:
             "escalation_forecasts",
             "escalation_forecast_features",
             "escalation_forecast_explanations",
+            "model_monitoring_runs",
+            "model_governance_events",
         ):
             rows = conn.execute(
                 text(
@@ -139,9 +141,11 @@ def main() -> None:
     assert grants["escalation_forecasts"] == ["INSERT", "SELECT"], grants
     assert grants["escalation_forecast_features"] == ["INSERT", "SELECT"], grants
     assert grants["escalation_forecast_explanations"] == ["INSERT", "SELECT"], grants
+    assert grants["model_monitoring_runs"] == ["INSERT", "SELECT"], grants
+    assert grants["model_governance_events"] == ["INSERT", "SELECT"], grants
 
     snap1 = _snapshot_schema(mig_eng)
-    assert len(snap1) == 29, f"Expected 29 tables, got {len(snap1)}"
+    assert len(snap1) == 31, f"Expected 31 tables, got {len(snap1)}"
     assert "escalation_annotations" in snap1
     assert "escalation_annotation_revisions" in snap1
     assert "temporal_event_receipts" in snap1

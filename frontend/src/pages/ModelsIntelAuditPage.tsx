@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Database } from "lucide-react";
 import { EmptyStatePanel } from "../components/EmptyStatePanel";
-import { fetchIngestionJobs } from "../lib/api";
+import { fetchIngestionJobs, fetchMonitoringOverview } from "../lib/api";
 
 const FEATURE_PROFILES = [
   {
@@ -27,7 +27,19 @@ export function ModelsIntelAuditPage() {
     queryFn: () => fetchIngestionJobs(50),
     retry: false,
   });
+  const monitoring = useQuery({
+    queryKey: ["forecast-monitoring-overview"],
+    queryFn: fetchMonitoringOverview,
+    retry: false,
+  });
   const datasets = (jobs.data ?? []).filter((j) => j.dataset_ready);
+
+  const badgeClass = (st: string) =>
+    st === "HEALTHY"
+      ? "text-soc-emerald border-soc-emerald/40"
+      : st === "WARNING" || st === "INSUFFICIENT_EVIDENCE"
+        ? "text-soc-amber border-soc-amber/40"
+        : "text-soc-red border-soc-red/40";
 
   return (
     <div className="space-y-6">
@@ -36,9 +48,46 @@ export function ModelsIntelAuditPage() {
           Models, Threat Intelligence &amp; Audit
         </h1>
         <p className="text-xs text-soc-muted mt-1">
-          CNES v1 contracts, published dataset provenance, model availability, and hash-chained audit logs.
+          CNES v1 contracts, D4.3 predictive monitoring &amp; governance, dataset provenance, and hash-chained audit logs.
         </p>
       </header>
+
+      <section className="rounded-lg border border-soc-border bg-soc-surface p-4 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-xs font-semibold text-soc-text">
+            D4.3 Predictive Model Monitoring &amp; Governance
+          </h2>
+          <span
+            className={`rounded border px-2 py-0.5 font-mono text-[11px] ${
+              monitoring.data ? badgeClass(monitoring.data.overall_status) : "text-soc-muted border-soc-border"
+            }`}
+          >
+            {monitoring.data?.overall_status ?? "MONITORING_UNAVAILABLE"}
+          </span>
+        </div>
+        {monitoring.data ? (
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+            {[
+              { label: "Calibration", val: monitoring.data.calibration_status },
+              { label: "Feature Drift", val: monitoring.data.drift_status },
+              { label: "Coverage", val: monitoring.data.coverage_status },
+              { label: "Performance", val: monitoring.data.performance_status },
+            ].map((item) => (
+              <div key={item.label} className="rounded border border-soc-border bg-soc-bg p-2.5">
+                <p className="text-soc-muted">{item.label}</p>
+                <p className="mt-1 font-mono text-[11px] font-semibold text-soc-text">
+                  {item.val}
+                </p>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="text-xs text-soc-muted">
+            Sign in to load live D4.3 monitoring state from{" "}
+            <code className="font-mono">/api/v1/forecasts/monitoring/overview</code>.
+          </p>
+        )}
+      </section>
 
       <section className="grid grid-cols-1 md:grid-cols-3 gap-3">
         {FEATURE_PROFILES.map((p) => (

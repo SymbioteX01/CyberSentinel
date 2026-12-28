@@ -23,6 +23,8 @@ EXPECTED_TABLES = {
     "flagged_events",
     "entity_window_states",
     "ml_models",
+    "model_governance_events",
+    "model_monitoring_runs",
     "temporal_event_receipts",
     "model_evaluations",
     "detections",
@@ -54,7 +56,7 @@ def _make_memory_session():
 
 
 def test_exact_21_tables_present_and_no_partitioning():
-    assert len(Base.metadata.tables) == 29
+    assert len(Base.metadata.tables) == 31
     assert "incident_evidence_links" in Base.metadata.tables
     assert set(Base.metadata.tables.keys()) == EXPECTED_TABLES
     assert "normalized_events" not in Base.metadata.tables
