@@ -39,6 +39,16 @@ from cybersentinel_core.sanitizers import (
     sanitize_html_text,
     truncate_untrusted_telemetry,
 )
+from cybersentinel_core.temporal import (
+    TEMPORAL_HORIZONS_MINUTES,
+    TEMPORAL_SCHEMA_VERSION,
+    TEMPORAL_WINDOWS_SECONDS,
+    EntityScope,
+    TemporalIdentityError,
+    build_entity_identity,
+    floor_window_start,
+    validate_entity_ip,
+)
 
 __all__ = [
     "BOOLEAN_FEATURES",
@@ -48,10 +58,14 @@ __all__ = [
     "FEATURE_SCHEMA_VERSION",
     "FORBIDDEN_LABEL_FIELDS",
     "PROFILE_FEATURES",
+    "TEMPORAL_HORIZONS_MINUTES",
+    "TEMPORAL_SCHEMA_VERSION",
+    "TEMPORAL_WINDOWS_SECONDS",
     "AlertSeverity",
     "AlertStatus",
     "AttackTaxonomy",
     "CorroborationStatus",
+    "EntityScope",
     "EpisodeStatus",
     "EvidenceTier",
     "ExplainerType",
@@ -62,10 +76,13 @@ __all__ = [
     "ModelApprovalStatus",
     "ModelFeatureContract",
     "SourceFormat",
+    "TemporalIdentityError",
     "UserRole",
+    "build_entity_identity",
     "compute_safe_rate",
     "evaluate_feature_readiness",
     "extract_model_feature_row",
+    "floor_window_start",
     "get_profile_feature_contract",
     "normalize_attack_label",
     "sanitize_csv_cell",
@@ -74,4 +91,5 @@ __all__ = [
     "select_best_profile",
     "truncate_untrusted_telemetry",
     "validate_contract_compatibility",
+    "validate_entity_ip",
 ]
