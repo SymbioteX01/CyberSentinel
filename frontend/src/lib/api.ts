@@ -566,3 +566,11 @@ export async function fetchDetectionEnrichment(
     await fetchJson(`/api/v1/threat-intel/detections/${encodeURIComponent(detectionId)}/enrichment`)
   );
 }
+
+export async function runDetectionEnrichment(
+  detectionId: string
+): Promise<DetectionEnrichment> {
+  return DetectionEnrichmentSchema.parse(
+    await postJson(`/api/v1/threat-intel/detections/${encodeURIComponent(detectionId)}/enrich`, {})
+  );
+}

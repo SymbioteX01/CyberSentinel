@@ -1,9 +1,10 @@
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2, X } from "lucide-react";
 import {
   DetectionItem,
   fetchDetectionEnrichment,
   fetchDetectionEvidence,
+  runDetectionEnrichment,
 } from "../lib/api";
 import { StatusBadge } from "./StatusBadge";
 
@@ -14,6 +15,7 @@ export function DetectionDetailDrawer({
   detection: DetectionItem | null;
   onClose: () => void;
 }) {
+  const qc = useQueryClient();
   const evidence = useQuery({
     queryKey: ["detection-evidence", detection?.id],
     queryFn: () => fetchDetectionEvidence(detection!.id),
@@ -25,6 +27,12 @@ export function DetectionDetailDrawer({
     queryFn: () => fetchDetectionEnrichment(detection!.id),
     enabled: Boolean(detection),
     retry: false,
+  });
+  const enrichMut = useMutation({
+    mutationFn: () => runDetectionEnrichment(detection!.id),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["detection-enrichment", detection?.id] });
+    },
   });
 
   if (!detection) return null;
@@ -164,11 +172,21 @@ export function DetectionDetailDrawer({
 
         {enrichment.data && (
           <section className="space-y-1.5 text-xs border-t border-soc-border pt-3">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <h3 className="font-semibold text-soc-text">
                 Threat Intelligence Enrichment ({enrichment.data.matches.length})
               </h3>
-              <StatusBadge label={enrichment.data.status} />
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={enrichMut.isPending}
+                  onClick={() => enrichMut.mutate()}
+                  className="rounded border border-soc-cyan/40 bg-soc-cyan/10 px-2 py-0.5 text-[10px] text-soc-cyan disabled:opacity-40"
+                >
+                  {enrichMut.isPending ? "Matching…" : "Run Intel Match"}
+                </button>
+                <StatusBadge label={enrichment.data.status} />
+              </div>
             </div>
             <p className="text-[11px] text-soc-muted">{enrichment.data.note}</p>
             {enrichment.data.matches.length > 0 && (

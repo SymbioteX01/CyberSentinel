@@ -1169,6 +1169,47 @@ def main() -> None:
             ).scalar_one()
             assert d35_receipts == 3
 
+        # J. Milestone F native PostgreSQL 16 concurrent idempotent threat-intel package import
+        from app.services.threat_intel import (
+            PACKAGE_SCHEMA_VERSION,
+            compute_canonical_objects_sha256,
+            import_threat_intel_package,
+        )
+
+        ti_objects = [
+            {
+                "type": "attack-pattern",
+                "id": "attack-pattern--pg16-1",
+                "name": "Command and Scripting Interpreter",
+                "external_references": [{"source_name": "mitre-attack", "external_id": "T1059"}],
+            }
+        ]
+        ti_pkg = {
+            "schema_version": PACKAGE_SCHEMA_VERSION,
+            "package_id": "pg16-ti-race-v1",
+            "source_name": "PG16 Race Verification Bundle",
+            "source_url": "https://github.com/mitre-attack/attack-stix-data",
+            "source_release": "pg16-test-v1",
+            "acquired_at_utc": "2026-12-28T09:00:00+00:00",
+            "content_sha256": compute_canonical_objects_sha256(ti_objects),
+            "objects": ti_objects,
+        }
+
+        def _conc_ti_import(_idx: int) -> str:
+            with app_session() as db:
+                try:
+                    _pkg, ins, _upd, replay = import_threat_intel_package(
+                        db, payload=ti_pkg, actor_user_id=uid
+                    )
+                    return "INSERTED" if (ins > 0 and not replay) else "REPLAY"
+                except IntegrityError:
+                    db.rollback()
+                    return "RACE_DUP"
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            ti_conc = list(pool.map(_conc_ti_import, range(4)))
+        assert ti_conc.count("INSERTED") == 1, ti_conc
+
     mig_eng.dispose()
     app_eng.dispose()
 
@@ -1202,6 +1243,7 @@ def main() -> None:
         "d3_pg16_post_audit_chain_valid": d3_chain_ok,
         "d3_pg16_post_audit_chain_total": d3_chain_total,
         "d35_pg16_concurrent_receipts": d35_conc,
+        "milestone_f_pg16_concurrent_ti_import": ti_conc,
     }
     (out_dir / "pg16_verification_report.json").write_text(
         json.dumps(report, indent=2), encoding="utf-8"

@@ -220,16 +220,31 @@ def test_threat_intel_apis_rbac_idempotent_import_and_tenant_enrichment(tmp_path
         t_all = c.get("/api/v1/threat-intel/attack/techniques?include_revoked=true", headers=h_a1)
         assert t_all.json()["total"] == 2
 
-        # Enrichment: cross-tenant denied; owner gets exact context_only match (expired domain excluded!)
+        # Strict HTTP semantics: GET enrichment is read-only (0 matches persisted before POST)
         assert c.get(f"/api/v1/threat-intel/detections/{det_id}/enrichment", headers=h_a2).status_code == 403
-        enr = c.get(f"/api/v1/threat-intel/detections/{det_id}/enrichment", headers=h_a1)
+        pre_get = c.get(f"/api/v1/threat-intel/detections/{det_id}/enrichment", headers=h_a1)
+        assert pre_get.status_code == 200 and pre_get.json()["status"] == "NO_MATCH"
+        assert c.get("/api/v1/threat-intel/matches", headers=h_a1).json()["items"] == []
+
+        # POST /enrich performs idempotent, audited, context_only IOC matching
+        assert c.post(f"/api/v1/threat-intel/detections/{det_id}/enrich", headers=h_a2).status_code == 403
+        enr = c.post(f"/api/v1/threat-intel/detections/{det_id}/enrich", headers=h_a1)
         assert enr.status_code == 200
         assert enr.json()["status"] == "MATCHES_FOUND"
         assert enr.json()["match_count"] == 1
+        assert enr.json()["new_matches_created"] == 1
         m0 = enr.json()["matches"][0]
         assert m0["corroboration_status"] == "context_only"
         assert m0["indicator_value"] == "203.0.113.50"
         assert "T1059" in m0["attack_technique_ids"]
+
+        # Replay POST /enrich is strictly idempotent (0 new matches)
+        enr_rep = c.post(f"/api/v1/threat-intel/detections/{det_id}/enrich", headers=h_a1)
+        assert enr_rep.status_code == 200 and enr_rep.json()["new_matches_created"] == 0
+
+        # Subsequent GET now reads persisted match
+        post_get = c.get(f"/api/v1/threat-intel/detections/{det_id}/enrichment", headers=h_a1)
+        assert post_get.status_code == 200 and post_get.json()["match_count"] == 1
 
         # Tenant-isolated matches list
         assert len(c.get("/api/v1/threat-intel/matches", headers=h_a1).json()["items"]) == 1

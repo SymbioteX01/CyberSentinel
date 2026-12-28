@@ -25,5 +25,17 @@
 - `POST /packages/validate`, `POST /packages/import` (`admin` only, atomic + hash-chain audited)
 - `GET /indicators`, `GET /indicators/{indicator_id}`
 - `GET /matches` (tenant-scoped for analysts)
-- `GET /detections/{detection_id}/enrichment` (tenant-scoped, idempotent)
+- `GET /detections/{detection_id}/enrichment` (strictly read-only, tenant-scoped)
+- `POST /detections/{detection_id}/enrich` (`admin`/`analyst`, tenant-scoped, idempotent, audited mutation)
 - `GET /attack/techniques`, `GET /attack/techniques/{technique_id}`
+
+## 5. Real MITRE ATT&CK Compatibility Verification
+Validated in memory (bundle **not** committed) on `2026-12-28`:
+- **Source:** `https://raw.githubusercontent.com/mitre-attack/attack-stix-data/master/enterprise-attack/enterprise-attack-20.2.json`
+- **Release:** Enterprise ATT&CK **`20.2`** (`modified: 2026-12-23T17:20:18.575Z`)
+- **Bytes:** `55,674,127`
+- **SHA-256:** `3c1241303e9bac247574e1754c37cb0c21358b322fa95e6475c454c279b0a577`
+- **Total STIX objects:** `26,875`
+- **Parsed subset (`attack-pattern` `867` + `x-mitre-tactic` `15`):** **`882` normalized records** (**`149` revoked**, **`12` deprecated**) — 0 parser errors.
+- **Not yet persisted / unsupported:** `relationship` (`21,993` validated only), `x-mitre-analytic` (`1,773`), `malware` (`750`), `x-mitre-detection-strategy` (`708`), `course-of-action` (`268`), `intrusion-set` (`195`), `x-mitre-data-component` (`109`), `tool` (`96`), `campaign` (`59`), `x-mitre-data-source` (`38`), metadata objects (`4`).
+- Note: Full `53 MiB` bundles exceed `MAX_PACKAGE_OBJECTS = 5000`; offline packages should contain the scoped Enterprise subset (`attack-pattern` + `x-mitre-tactic`).

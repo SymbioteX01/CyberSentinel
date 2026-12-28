@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
-from app.api.deps import require_any_role, require_roles
+from app.api.deps import require_admin_or_analyst, require_any_role, require_roles
 from app.core.db import get_db
 from app.models.entities import (
     Detection,
@@ -22,6 +22,7 @@ from app.models.entities import (
 from app.services.threat_intel import (
     ThreatIntelError,
     enrich_detection_with_intel,
+    get_detection_enrichment_readonly,
     import_threat_intel_package,
     validate_threat_intel_package,
 )
@@ -210,6 +211,7 @@ def get_detection_enrichment(
     db: Session = Depends(get_db),
     user: User = Depends(require_any_role),
 ) -> dict:
+    """Strictly read-only retrieval of persisted threat intelligence enrichments."""
     det = db.get(Detection, detection_id)
     if det is None:
         raise HTTPException(status_code=404, detail="Detection not found")
@@ -217,7 +219,24 @@ def get_detection_enrichment(
     job = db.get(IngestionJob, det.ingestion_id or (fe.ingestion_id if fe else None)) if (det.ingestion_id or fe) else None
     if user.role == "analyst" and (job is None or job.uploaded_by != user.id):
         raise HTTPException(status_code=403, detail="Access denied to another tenant's detection")
-    return enrich_detection_with_intel(db, detection=det, flagged_event=fe)
+    return get_detection_enrichment_readonly(db, detection=det)
+
+
+@router.post("/detections/{detection_id}/enrich")
+def run_detection_enrichment(
+    detection_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_admin_or_analyst),
+) -> dict:
+    """Idempotently match detection evidence against installed offline IOCs (audited mutation)."""
+    det = db.get(Detection, detection_id)
+    if det is None:
+        raise HTTPException(status_code=404, detail="Detection not found")
+    fe = db.get(FlaggedEvent, det.event_id)
+    job = db.get(IngestionJob, det.ingestion_id or (fe.ingestion_id if fe else None)) if (det.ingestion_id or fe) else None
+    if user.role == "analyst" and (job is None or job.uploaded_by != user.id):
+        raise HTTPException(status_code=403, detail="Access denied to another tenant's detection")
+    return enrich_detection_with_intel(db, detection=det, flagged_event=fe, actor_user_id=user.id)
 
 
 @router.get("/attack/techniques")

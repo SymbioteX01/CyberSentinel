@@ -493,11 +493,49 @@ def match_ioc_exact(
     }
 
 
+def get_detection_enrichment_readonly(
+    db: Session,
+    *,
+    detection: Detection,
+) -> dict[str, Any]:
+    """Strictly read-only retrieval of persisted threat-intel enrichments for a detection."""
+    rows = db.execute(
+        select(ThreatIntelMatch, ThreatIntelEntry)
+        .join(ThreatIntelEntry, ThreatIntelEntry.id == ThreatIntelMatch.intel_entry_id)
+        .where(ThreatIntelMatch.detection_id == detection.id)
+        .order_by(ThreatIntelMatch.matched_at.desc())
+    ).all()
+    matches = [
+        {
+            "indicator_id": str(entry.id),
+            "external_id": entry.external_id,
+            "ioc_type": (entry.metadata_json or {}).get("ioc_type", "unknown"),
+            "indicator_value": (entry.metadata_json or {}).get("indicator_value", entry.external_id),
+            "source_attribution": entry.source_attribution,
+            "corroboration_status": m_row.corroboration_status,
+            "match_basis": m_row.match_basis,
+            "expired": False,
+            "attack_technique_ids": (entry.metadata_json or {}).get("attack_technique_ids", []),
+            "confidence": (entry.metadata_json or {}).get("confidence"),
+            "confidence_method": (entry.metadata_json or {}).get("confidence_method"),
+        }
+        for m_row, entry in rows
+    ]
+    return {
+        "detection_id": str(detection.id),
+        "status": "MATCHES_FOUND" if matches else "NO_MATCH",
+        "match_count": len(matches),
+        "matches": matches,
+        "note": "Read-only view of persisted context_only enrichments. Use POST /enrich to run deterministic IOC matching.",
+    }
+
+
 def enrich_detection_with_intel(
     db: Session,
     *,
     detection: Detection,
     flagged_event: FlaggedEvent | None,
+    actor_user_id: uuid.UUID | None = None,
     now_utc: datetime | None = None,
 ) -> dict[str, Any]:
     """Idempotently enrich a detection with exact offline IOC matches (context_only)."""
@@ -563,12 +601,23 @@ def enrich_detection_with_intel(
                 }
             )
     if new_rows > 0:
+        if actor_user_id is not None:
+            write_audit_event(
+                db,
+                actor_user_id=actor_user_id,
+                action="threat_intel.detection_enriched",
+                resource_type="detection",
+                resource_id=str(detection.id),
+                outcome="success",
+                details_json={"new_matches": new_rows, "total_matches": len(match_results)},
+            )
         db.commit()
 
     return {
         "detection_id": str(detection.id),
         "status": "MATCHES_FOUND" if match_results else "NO_MATCH",
         "match_count": len(match_results),
+        "new_matches_created": new_rows,
         "matches": match_results,
         "note": "IOC matches are context_only intelligence enrichments and do NOT constitute proof of compromise or adversary attribution.",
     }
