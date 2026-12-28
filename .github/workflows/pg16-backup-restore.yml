@@ -92,7 +92,7 @@ jobs:
                 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO cs_app;
               ALTER DEFAULT PRIVILEGES FOR ROLE cs_migrator IN SCHEMA public
                 GRANT USAGE, SELECT ON SEQUENCES TO cs_app;
-            SQL
+          SQL
           done
 
       - name: Run real Alembic upgrade head on source database
