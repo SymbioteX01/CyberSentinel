@@ -98,3 +98,5 @@
 
 **Deferred / Gated Milestones (Interfaces Preserved):**
 - **D4 (Feasibility Audited — `NOT READY — MORE TEMPORAL DATA REQUIRED`):** See [`docs/D4_PREDICTIVE_FEASIBILITY_ASSESSMENT.md`](./D4_PREDICTIVE_FEASIBILITY_ASSESSMENT.md). Short-horizon causal window escalation forecasting (`PROBABILISTIC_FORECAST`) in `escalation_scores` is deferred pending population of causal `entity_window_states` and accumulation of verified longitudinal telemetry / multi-stage episode outcomes.
+- **G1–G5 (Merged on `main`):** Critical security hardening (PR #22), DB & worker reliability (PR #23), performance & resource optimisation (PR #24), deployment & offline operations (PR #25), supply chain & release integrity (PR #26).
+- **G6 (Pilot Readiness Verification — `CONDITIONAL GO`):** G6.1 PG `16.16` backup/restore verification (PR #43 merged), G6.2 technical verification reports (PR #44 merged), G6.3 pilot governance docs (`docs/G6_PILOT_*.md`), and G6.4 final readiness report ([`docs/G6_FINAL_PILOT_READINESS_REPORT.md`](./G6_FINAL_PILOT_READINESS_REPORT.md)).
