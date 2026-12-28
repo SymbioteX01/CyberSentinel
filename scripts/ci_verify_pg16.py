@@ -106,17 +106,22 @@ def main() -> None:
     cur0 = _run_alembic(["current"], env)
     assert cur0.returncode == 0, f"alembic current failed: {cur0.stderr}"
 
-    # 2. Fresh upgrade head (0001 -> ... -> 0009)
+    # 2. Fresh upgrade head (0001 -> ... -> 0010)
     up1 = _run_alembic(["upgrade", "head"], env)
     assert up1.returncode == 0, f"alembic upgrade head failed: {up1.stderr}"
     cur1 = _run_alembic(["current"], env)
-    assert "0009_temporal_intelligence_d35" in cur1.stdout
+    assert "0010_temporal_event_receipts_d35" in cur1.stdout
 
     mig_eng = create_engine(mig_url, future=True)
     with mig_eng.connect() as conn:
         pg_version = conn.execute(text("SELECT version()")).scalar_one()
         grants = {}
-        for tbl in ("audit_logs", "incident_notes", "escalation_annotation_revisions"):
+        for tbl in (
+            "audit_logs",
+            "incident_notes",
+            "escalation_annotation_revisions",
+            "temporal_event_receipts",
+        ):
             rows = conn.execute(
                 text(
                     "SELECT privilege_type FROM information_schema.role_table_grants "
@@ -127,11 +132,13 @@ def main() -> None:
             ).fetchall()
             grants[tbl] = [r[0] for r in rows]
     assert grants["escalation_annotation_revisions"] == ["INSERT", "SELECT"], grants
+    assert grants["temporal_event_receipts"] == ["INSERT", "SELECT"], grants
 
     snap1 = _snapshot_schema(mig_eng)
-    assert len(snap1) == 24, f"Expected 24 tables, got {len(snap1)}"
+    assert len(snap1) == 25, f"Expected 25 tables, got {len(snap1)}"
     assert "escalation_annotations" in snap1
     assert "escalation_annotation_revisions" in snap1
+    assert "temporal_event_receipts" in snap1
     assert "incident_evidence_links" in snap1
     ml_cols = {c[0] for c in snap1["ml_models"]["columns"]}
     assert {"approval_status", "feature_schema_version", "approved_by", "approved_at"} <= ml_cols
@@ -1079,6 +1086,79 @@ def main() -> None:
             d3_chain_ok, d3_chain_total, d3_broken_id = verify_audit_chain(db)
             assert d3_chain_ok, f"Post-D3 audit chain broken at {d3_broken_id} ({d3_chain_total} rows)"
 
+        # I. D3.5 native PostgreSQL 16 concurrent temporal_event_receipts deduplication
+        from app.models.entities import EntityWindowState, TemporalEventReceipt
+        from app.services.temporal_windows import (
+            WindowEventInput,
+            upsert_window_states_for_events,
+        )
+
+        d35_job_id = uuid.uuid4()
+        t_d35 = datetime(2026, 6, 2, 10, 0, 15, tzinfo=UTC)
+        with app_session() as db:
+            db.add(
+                IngestionJob(
+                    id=d35_job_id,
+                    uploaded_by=uid,
+                    original_filename_sanitized="pg16_d35.csv",
+                    source_format="csv",
+                    extractor_tool="csv_flow",
+                    file_sha256=uuid.uuid4().hex * 2,
+                    file_size_bytes=128,
+                    storage_uri=f"quarantine/{d35_job_id}.bin",
+                    feature_profile=FeatureProfile.MINIMAL.value,
+                    status="COMPLETED",
+                    total_records=1,
+                    parsed_records=1,
+                    malformed_records=0,
+                    completed_at=datetime.now(UTC),
+                )
+            )
+            db.commit()
+
+        d35_ev = WindowEventInput(
+            event_id="pg16-race-ev-1",
+            event_time_utc=t_d35,
+            src_ip="10.90.0.1",
+            dst_ip="10.90.0.2",
+            dst_port=443,
+            protocol="tcp",
+            fwd_bytes=256,
+            bwd_bytes=128,
+        )
+
+        def _conc_receipt(_idx: int) -> tuple[int, int]:
+            with app_session() as db:
+                res = upsert_window_states_for_events(
+                    db,
+                    ingestion_id=d35_job_id,
+                    owner_id=uid,
+                    events=[d35_ev],
+                    windows_seconds=(60,),
+                )
+                return res.events_aggregated, res.events_skipped_duplicate
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            d35_conc = list(pool.map(_conc_receipt, range(4)))
+        assert sum(r[0] for r in d35_conc) == 1
+        assert sum(r[1] for r in d35_conc) == 3
+
+        with app_session() as db:
+            d35_src = db.execute(
+                select(EntityWindowState).where(
+                    EntityWindowState.ingestion_id == d35_job_id,
+                    EntityWindowState.entity_scope == "src_host",
+                )
+            ).scalar_one()
+            assert d35_src.flow_count == 1
+            assert d35_src.bytes_out == 256
+            d35_receipts = db.execute(
+                select(func.count(TemporalEventReceipt.id)).where(
+                    TemporalEventReceipt.ingestion_id == d35_job_id
+                )
+            ).scalar_one()
+            assert d35_receipts == 3
+
     mig_eng.dispose()
     app_eng.dispose()
 
@@ -1111,6 +1191,7 @@ def main() -> None:
         "d3_pg16_concurrent_status": d3_status_conc,
         "d3_pg16_post_audit_chain_valid": d3_chain_ok,
         "d3_pg16_post_audit_chain_total": d3_chain_total,
+        "d35_pg16_concurrent_receipts": d35_conc,
     }
     (out_dir / "pg16_verification_report.json").write_text(
         json.dumps(report, indent=2), encoding="utf-8"
