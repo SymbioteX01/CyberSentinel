@@ -98,9 +98,76 @@ export type FlowSummary = z.infer<typeof FlowSummarySchema>;
 export type ProtocolDist = z.infer<typeof ProtocolDistSchema>;
 export type TopEndpoints = z.infer<typeof TopEndpointsSchema>;
 
+const API_BASE = (
+  (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? ""
+).replace(/\/$/, "");
+const ACCESS_TOKEN_KEY = "cs_access_token";
+const USER_KEY = "cs_user_summary";
+
+export interface AuthUserSummary {
+  id: string;
+  username: string;
+  email: string;
+  role: string;
+}
+
+function apiUrl(url: string): string {
+  return url.startsWith("/") ? `${API_BASE}${url}` : url;
+}
+
+function authHeaders(): Record<string, string> {
+  const token =
+    typeof window !== "undefined" ? window.sessionStorage.getItem(ACCESS_TOKEN_KEY) : null;
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+export function getStoredUser(): AuthUserSummary | null {
+  if (typeof window === "undefined") return null;
+  const raw = window.sessionStorage.getItem(USER_KEY);
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as AuthUserSummary;
+  } catch {
+    return null;
+  }
+}
+
+export async function loginWithPassword(
+  username: string,
+  password: string
+): Promise<AuthUserSummary> {
+  const res = await fetch(apiUrl("/api/v1/auth/login"), {
+    method: "POST",
+    headers: { Accept: "application/json", "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify({ username, password }),
+  });
+  if (!res.ok) {
+    let msg = `Sign-in failed (HTTP ${res.status})`;
+    try {
+      const body = (await res.json()) as { detail?: string };
+      if (typeof body?.detail === "string" && body.detail.trim()) msg = body.detail;
+    } catch {
+      // keep fallback
+    }
+    throw new Error(msg);
+  }
+  const data = (await res.json()) as { access_token: string; user: AuthUserSummary };
+  window.sessionStorage.setItem(ACCESS_TOKEN_KEY, data.access_token);
+  window.sessionStorage.setItem(USER_KEY, JSON.stringify(data.user));
+  return data.user;
+}
+
+export function logoutSession(): void {
+  if (typeof window !== "undefined") {
+    window.sessionStorage.removeItem(ACCESS_TOKEN_KEY);
+    window.sessionStorage.removeItem(USER_KEY);
+  }
+}
+
 async function fetchJson(url: string): Promise<unknown> {
-  const response = await fetch(url, {
-    headers: { Accept: "application/json" },
+  const response = await fetch(apiUrl(url), {
+    headers: { Accept: "application/json", ...authHeaders() },
     credentials: "include",
   });
   if (!response.ok) {
@@ -318,11 +385,12 @@ export async function fetchModels(): Promise<ModelRegistryItem[]> {
 }
 
 async function postJson(url: string, body: unknown): Promise<unknown> {
-  const response = await fetch(url, {
+  const response = await fetch(apiUrl(url), {
     method: "POST",
     headers: {
       Accept: "application/json",
       "Content-Type": "application/json",
+      ...authHeaders(),
     },
     credentials: "include",
     body: JSON.stringify(body),
