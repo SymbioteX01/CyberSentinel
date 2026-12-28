@@ -93,7 +93,7 @@ jobs:
 
       - name: Upload non-sensitive PostgreSQL 16 verification report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: pg16-runtime-verification-report
           path: artifacts/
