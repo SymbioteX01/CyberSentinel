@@ -5,7 +5,7 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -66,6 +66,22 @@ class Settings(BaseSettings):
         if len(v) < 32:
             raise ValueError("JWT_SECRET_KEY must be at least 32 characters")
         return v
+
+    @model_validator(mode="after")
+    def _enforce_production_fail_closed(self) -> Settings:
+        if self.cs_env != "production":
+            return self
+        if self.jwt_secret_key.startswith("dev-only-insecure"):
+            raise ValueError("JWT_SECRET_KEY must be overridden with a strong secret in production")
+        if self.cs_debug:
+            raise ValueError("CS_DEBUG must be False in production")
+        if not self.cookie_secure:
+            raise ValueError("COOKIE_SECURE must be True in production")
+        if any(origin == "*" for origin in self.cors_origins_list):
+            raise ValueError("CORS_ALLOWED_ORIGINS must not contain '*' in production")
+        if self.database_url.startswith("sqlite"):
+            raise ValueError("SQLite database_url is prohibited in production; use PostgreSQL 16")
+        return self
 
 
 @lru_cache(maxsize=1)

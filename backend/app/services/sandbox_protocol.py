@@ -141,6 +141,9 @@ def _assert_regular_within(base: Path, target: Path) -> None:
         raise SandboxSecurityError("Sandbox output path escapes job directory")
     if not resolved_target.is_file():
         raise SandboxSecurityError(f"Expected regular file in sandbox output: {target.name}")
+    st = os.lstat(target)
+    if st.st_nlink > 1:
+        raise SandboxSecurityError(f"Hardlink rejected in sandbox output: {target.name}")
 
 
 def _validate_jsonl_file(
@@ -209,6 +212,15 @@ def validate_sandbox_output(
         raise SandboxSecurityError("Sandbox status.json job ID mismatch")
     if status_doc.get("input_sha256") != expected_input_sha256:
         raise SandboxSecurityError("Sandbox status.json input_sha256 provenance mismatch")
+    raw_status = str(status_doc.get("status", "failed"))
+    if raw_status not in {"completed", "failed", "timeout", "rejected"}:
+        raise SandboxSecurityError(f"Unexpected sandbox status value: {raw_status!r}")
+    raw_exit = status_doc.get("exit_code", 1)
+    if isinstance(raw_exit, bool) or not isinstance(raw_exit, int):
+        raise SandboxSecurityError("Sandbox status.json exit_code must be an integer")
+    declared_proto = status_doc.get("protocol_version")
+    if declared_proto is not None and declared_proto != SPOOL_PROTOCOL_VERSION:
+        raise SandboxSecurityError(f"Unsupported sandbox protocol_version: {declared_proto!r}")
 
     total_bytes = status_path.stat().st_size
     observed: list[str] = []
