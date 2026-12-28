@@ -19,7 +19,7 @@ jobs:
       attestations: write
     steps:
       - name: Checkout tagged commit
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Validate SemVer tag format
         run: |
