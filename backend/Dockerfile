@@ -19,6 +19,9 @@ RUN pip install --upgrade pip \
 
 COPY backend /app/backend
 
+RUN mkdir -p /app/backend/data/quarantine /app/backend/data/parquet \
+    && chown -R 10001:10001 /app/backend/data
+
 WORKDIR /app/backend
 USER 10001:10001
 
