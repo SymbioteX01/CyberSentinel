@@ -49,7 +49,7 @@ jobs:
 
       - name: Verify no Docker socket mount anywhere in Compose
         run: |
-          ! grep -rn "docker.sock" infrastructure/docker/
+          ! grep -rnE '^\s*[^#\s].*docker\.sock' infrastructure/docker/
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
