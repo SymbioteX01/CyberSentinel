@@ -75,6 +75,7 @@ services:
       - "127.0.0.1:8000:8000"
     networks:
       - cs_internal
+    stop_grace_period: 20s
     mem_limit: ${API_MEM_LIMIT:-384m}
     cpus: ${API_CPUS:-1.0}
     pids_limit: 128
@@ -82,6 +83,12 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/live', timeout=3).read()"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
 
   worker:
     profiles: ["app"]
@@ -114,6 +121,7 @@ services:
       - /tmp:size=128m,noexec,nosuid,nodev
     networks:
       - cs_internal
+    stop_grace_period: 30s
     mem_limit: ${WORKER_MEM_LIMIT:-768m}
     cpus: ${WORKER_CPUS:-1.5}
     pids_limit: 128

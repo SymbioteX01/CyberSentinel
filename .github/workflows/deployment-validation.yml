@@ -1,0 +1,68 @@
+name: Deployment & Offline Bundle Validation
+
+on:
+  pull_request:
+    paths:
+      - "infrastructure/docker/**"
+      - "backend/Dockerfile"
+      - "network/sandbox/Dockerfile"
+      - "scripts/offline_bundle.py"
+      - ".env.example"
+      - ".github/workflows/deployment-validation.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate-deployment:
+    name: Validate Compose Profiles & Offline Bundle
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Prepare synthetic .env for config rendering
+        run: |
+          cp .env.example .env
+          sed -i 's/CHANGE_ME_ADMIN_PASSWORD/ci-placeholder-admin-0123456789/g' .env
+          sed -i 's/CHANGE_ME_MIGRATOR_PASSWORD/ci-placeholder-migrator-0123456789/g' .env
+          sed -i 's/CHANGE_ME_APP_PASSWORD/ci-placeholder-app-0123456789/g' .env
+          sed -i 's/CHANGE_ME_GENERATE_48_BYTE_RANDOM_SECRET/ci-placeholder-jwt-secret-0123456789-abcdef/g' .env
+
+      - name: Validate Lean Compose configuration
+        run: |
+          docker compose --env-file .env \
+            -f infrastructure/docker/docker-compose.yml \
+            --profile app --profile sandbox config > /dev/null
+
+      - name: Validate Standard Compose override
+        run: |
+          docker compose --env-file .env \
+            -f infrastructure/docker/docker-compose.yml \
+            -f infrastructure/docker/docker-compose.standard.yml \
+            --profile app --profile sandbox config > /dev/null
+
+      - name: Validate Offline Compose override
+        run: |
+          docker compose --env-file .env \
+            -f infrastructure/docker/docker-compose.yml \
+            -f infrastructure/docker/docker-compose.offline.yml \
+            --profile app --profile sandbox config > /dev/null
+
+      - name: Verify no Docker socket mount anywhere in Compose
+        run: |
+          ! grep -rnE '^[[:space:]]*[^#[:space:]].*docker\.sock' infrastructure/docker/
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Smoke-test offline bundle manifest build and verify
+        run: |
+          mkdir -p /tmp/cs-offline-bundle/config
+          cp .env.example /tmp/cs-offline-bundle/config/.env.example
+          cp infrastructure/docker/docker-compose*.yml /tmp/cs-offline-bundle/config/
+          python scripts/offline_bundle.py build /tmp/cs-offline-bundle --profile offline
+          python scripts/offline_bundle.py verify /tmp/cs-offline-bundle

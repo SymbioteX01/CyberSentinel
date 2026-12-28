@@ -1,0 +1,43 @@
+# CyberSentinel Edge v2.0 — Standard Pilot Resource Override (16 GB Host)
+# Usage:
+#   docker compose -f infrastructure/docker/docker-compose.yml \
+#                  -f infrastructure/docker/docker-compose.standard.yml \
+#                  --profile app --profile sandbox up -d
+#
+# Targets are engineering budgets (not measured guarantees).
+
+services:
+  postgres:
+    command:
+      - "postgres"
+      - "-c"
+      - "shared_buffers=128MB"
+      - "-c"
+      - "max_connections=60"
+      - "-c"
+      - "work_mem=8MB"
+    mem_limit: ${POSTGRES_MEM_LIMIT:-512m}
+    cpus: ${POSTGRES_CPUS:-1.5}
+    pids_limit: 256
+
+  backend-api:
+    environment:
+      CS_PROFILE: standard
+      DUCKDB_MEMORY_LIMIT: ${DUCKDB_MEMORY_LIMIT:-1GB}
+    mem_limit: ${API_MEM_LIMIT:-768m}
+    cpus: ${API_CPUS:-2.0}
+    pids_limit: 256
+
+  worker:
+    environment:
+      CS_PROFILE: standard
+      DUCKDB_MEMORY_LIMIT: ${DUCKDB_MEMORY_LIMIT:-1GB}
+      ML_N_JOBS: ${ML_N_JOBS:-4}
+    mem_limit: ${WORKER_MEM_LIMIT:-2048m}
+    cpus: ${WORKER_CPUS:-2.5}
+    pids_limit: 256
+
+  packet-sandbox:
+    mem_limit: ${SANDBOX_MEM_LIMIT:-1536m}
+    cpus: ${SANDBOX_CPUS:-2.0}
+    pids_limit: 256

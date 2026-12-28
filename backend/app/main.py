@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
 from app.api.analytics import router as analytics_router
@@ -25,6 +26,7 @@ from app.core.middleware import (
     RequestSizeLimitMiddleware,
     SecurityHeadersMiddleware,
 )
+from app.services.readiness import evaluate_readiness
 
 
 def create_app() -> FastAPI:
@@ -74,8 +76,17 @@ def create_app() -> FastAPI:
             "version": "2.0.0-alpha",
             "profile": settings.cs_profile,
             "database_ready": db_ok,
-            "offline_mode": True,
+            "offline_mode": settings.cs_offline_mode,
         }
+
+    @app.get("/api/v1/health/live", tags=["system"])
+    def health_live() -> dict:
+        return {"status": "alive", "version": "2.0.0-alpha"}
+
+    @app.get("/api/v1/health/ready", tags=["system"])
+    def health_ready(db: Session = Depends(get_db)) -> JSONResponse:
+        ready, payload = evaluate_readiness(db, settings)
+        return JSONResponse(status_code=200 if ready else 503, content=payload)
 
     return app
 
