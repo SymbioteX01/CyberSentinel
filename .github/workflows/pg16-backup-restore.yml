@@ -49,15 +49,43 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install Python dependencies & verify PostgreSQL client tools
+      - name: Install Python dependencies & configure PostgreSQL 16.16 client wrappers
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends postgresql-client
-          pg_dump --version
-          pg_restore --version
-          createdb --version
+          set -eu
+          mkdir -p "${RUNNER_TEMP}/pg16-bin"
+          for TOOL in pg_dump pg_restore createdb psql; do
+            cat > "${RUNNER_TEMP}/pg16-bin/${TOOL}" <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          TOOL_NAME="$(basename "$0")"
+          exec docker run -i --rm --network host \
+            -e PGPASSWORD="${PGPASSWORD:-}" \
+            -v /tmp:/tmp \
+            postgres:16.16-alpine "${TOOL_NAME}" "$@"
+          EOF
+            chmod +x "${RUNNER_TEMP}/pg16-bin/${TOOL}"
+          done
+          echo "${RUNNER_TEMP}/pg16-bin" >> "${GITHUB_PATH}"
           pip install --no-cache-dir -e ./packages/cybersentinel_core
           pip install --no-cache-dir -r backend/requirements.txt
+
+      - name: Verify PostgreSQL 16.16 client and server parity
+        run: |
+          set -eu
+          PG_PW="${{ format('{0}-{1}', github.run_id, github.run_attempt) }}"
+          echo "::add-mask::${PG_PW}"
+          DUMP_VER="$(pg_dump --version)"
+          RESTORE_VER="$(pg_restore --version)"
+          CREATEDB_VER="$(createdb --version)"
+          SERVER_VER="$(PGPASSWORD="${PG_PW}" psql -h 127.0.0.1 -p 5432 -U postgres -d cs_src -tAc 'SHOW server_version;')"
+          echo "pg_dump: ${DUMP_VER}"
+          echo "pg_restore: ${RESTORE_VER}"
+          echo "createdb: ${CREATEDB_VER}"
+          echo "server_version: ${SERVER_VER}"
+          echo "${DUMP_VER}" | grep -q ' 16\.16'
+          echo "${RESTORE_VER}" | grep -q ' 16\.16'
+          echo "${CREATEDB_VER}" | grep -q ' 16\.16'
+          test "${SERVER_VER}" = "16.16"
 
       - name: Create separate empty restore database
         run: |
