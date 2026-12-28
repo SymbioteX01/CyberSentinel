@@ -66,13 +66,40 @@ jobs:
           echo "::add-mask::${PG_PW}"
           PGPASSWORD="${PG_PW}" createdb -h 127.0.0.1 -p 5432 -U postgres cs_restore
 
+      - name: Provision least-privilege cs_migrator and cs_app roles on cs_src and cs_restore
+        run: |
+          set -eu
+          PG_PW="${{ format('{0}-{1}', github.run_id, github.run_attempt) }}"
+          MIG_PW="$(openssl rand -hex 24)"
+          APP_PW="$(openssl rand -hex 24)"
+          echo "::add-mask::${PG_PW}"
+          echo "::add-mask::${MIG_PW}"
+          echo "::add-mask::${APP_PW}"
+          echo "CS_MIG_PW=${MIG_PW}" >> "$GITHUB_ENV"
+          echo "CS_APP_PW=${APP_PW}" >> "$GITHUB_ENV"
+          PGPASSWORD="${PG_PW}" psql -h 127.0.0.1 -p 5432 -U postgres -d cs_src -v ON_ERROR_STOP=1 <<SQL
+            CREATE ROLE cs_migrator LOGIN PASSWORD '${MIG_PW}' NOSUPERUSER NOCREATEDB NOCREATEROLE;
+            CREATE ROLE cs_app LOGIN PASSWORD '${APP_PW}' NOSUPERUSER NOCREATEDB NOCREATEROLE;
+          SQL
+          for DB in cs_src cs_restore; do
+            PGPASSWORD="${PG_PW}" psql -h 127.0.0.1 -p 5432 -U postgres -d "${DB}" -v ON_ERROR_STOP=1 <<SQL
+              REVOKE ALL ON DATABASE ${DB} FROM PUBLIC;
+              GRANT CONNECT ON DATABASE ${DB} TO cs_migrator, cs_app;
+              REVOKE ALL ON SCHEMA public FROM PUBLIC;
+              GRANT USAGE, CREATE ON SCHEMA public TO cs_migrator;
+              GRANT USAGE ON SCHEMA public TO cs_app;
+              ALTER DEFAULT PRIVILEGES FOR ROLE cs_migrator IN SCHEMA public
+                GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO cs_app;
+              ALTER DEFAULT PRIVILEGES FOR ROLE cs_migrator IN SCHEMA public
+                GRANT USAGE, SELECT ON SEQUENCES TO cs_app;
+            SQL
+          done
+
       - name: Run real Alembic upgrade head on source database
         working-directory: backend
         run: |
           set -eu
-          PG_PW="${{ format('{0}-{1}', github.run_id, github.run_attempt) }}"
-          echo "::add-mask::${PG_PW}"
-          export DATABASE_URL="postgresql+psycopg://postgres:${PG_PW}@127.0.0.1:5432/cs_src"
+          export DATABASE_URL="postgresql+psycopg://cs_migrator:${CS_MIG_PW}@127.0.0.1:5432/cs_src"
           alembic upgrade head
 
       - name: Execute backup, restore, audit-chain, and artifact reconciliation checks
