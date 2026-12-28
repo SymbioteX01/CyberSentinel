@@ -1,7 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { Database } from "lucide-react";
 import { EmptyStatePanel } from "../components/EmptyStatePanel";
-import { fetchIngestionJobs, fetchMonitoringOverview } from "../lib/api";
+import { fetchIngestionJobs, fetchModels, fetchMonitoringOverview } from "../lib/api";
+import { StatusBadge } from "../components/StatusBadge";
 
 const FEATURE_PROFILES = [
   {
@@ -30,6 +31,11 @@ export function ModelsIntelAuditPage() {
   const monitoring = useQuery({
     queryKey: ["forecast-monitoring-overview"],
     queryFn: fetchMonitoringOverview,
+    retry: false,
+  });
+  const models = useQuery({
+    queryKey: ["ml-models-registry"],
+    queryFn: fetchModels,
     retry: false,
   });
   const datasets = (jobs.data ?? []).filter((j) => j.dataset_ready);
@@ -85,6 +91,55 @@ export function ModelsIntelAuditPage() {
           <p className="text-xs text-soc-muted">
             Sign in to load live D4.3 monitoring state from{" "}
             <code className="font-mono">/api/v1/forecasts/monitoring/overview</code>.
+          </p>
+        )}
+      </section>
+
+      <section className="rounded-lg border border-soc-border bg-soc-surface p-4 space-y-3">
+        <div className="flex items-center justify-between">
+          <h2 className="text-xs font-semibold text-soc-text">Model Registry</h2>
+          <span className="font-mono text-[11px] text-soc-muted">
+            {models.data ? `${models.data.length} registered` : "Auth required"}
+          </span>
+        </div>
+        {models.data && models.data.length > 0 ? (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-soc-border text-soc-muted">
+                <tr>
+                  <th className="py-2 pr-3 font-medium">Name</th>
+                  <th className="py-2 pr-3 font-medium">Version</th>
+                  <th className="py-2 pr-3 font-medium">Task</th>
+                  <th className="py-2 pr-3 font-medium">Status</th>
+                  <th className="py-2 pr-3 font-medium">Active</th>
+                  <th className="py-2 font-medium">Artifact SHA-256</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-soc-border">
+                {models.data.map((m) => (
+                  <tr key={m.id}>
+                    <td className="py-2 pr-3 font-mono text-soc-text">{m.name}</td>
+                    <td className="py-2 pr-3 font-mono text-soc-cyan">{m.version}</td>
+                    <td className="py-2 pr-3 font-mono text-soc-muted">{m.task_type}</td>
+                    <td className="py-2 pr-3">
+                      <StatusBadge label={m.approval_status} />
+                    </td>
+                    <td className="py-2 pr-3 font-mono">
+                      {m.is_active ? "YES" : "NO"}
+                    </td>
+                    <td className="py-2 font-mono text-soc-muted">
+                      {m.artifact_sha256.slice(0, 12)}…
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <p className="text-xs text-soc-muted">
+            {models.isError
+              ? "Sign in to inspect /api/v1/models."
+              : "No ML models are registered in the active environment."}
           </p>
         )}
       </section>

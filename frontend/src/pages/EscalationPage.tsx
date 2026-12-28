@@ -3,6 +3,7 @@ import { TrendingUp } from "lucide-react";
 import { useState } from "react";
 import { EmptyStatePanel } from "../components/EmptyStatePanel";
 import {
+  fetchEpisodes,
   fetchFlowSummary,
   fetchForecastReadiness,
   fetchForecasts,
@@ -10,6 +11,7 @@ import {
   fetchProtocolDistribution,
   fetchTopEndpoints,
 } from "../lib/api";
+import { StatusBadge } from "../components/StatusBadge";
 
 export function EscalationPage() {
   const jobs = useQuery({
@@ -52,6 +54,12 @@ export function EscalationPage() {
   const forecasts = useQuery({
     queryKey: ["forecasts-list"],
     queryFn: () => fetchForecasts(20),
+    retry: false,
+  });
+
+  const episodes = useQuery({
+    queryKey: ["episodes-list"],
+    queryFn: () => fetchEpisodes(20),
     retry: false,
   });
 
@@ -164,6 +172,44 @@ export function EscalationPage() {
           </div>
         )}
       </section>
+
+      {episodes.data && episodes.data.length > 0 && (
+        <section className="rounded-lg border border-soc-border bg-soc-surface p-4 space-y-3">
+          <h2 className="text-xs font-semibold text-soc-text">
+            Recent Correlated Episodes ({episodes.data.length})
+          </h2>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs font-mono">
+              <thead className="text-soc-muted border-b border-soc-border">
+                <tr>
+                  <th className="py-1.5 pr-3">Entity IP</th>
+                  <th className="py-1.5 pr-3">Family</th>
+                  <th className="py-1.5 pr-3">Status</th>
+                  <th className="py-1.5 pr-3">Severity</th>
+                  <th className="py-1.5 pr-3">Flows</th>
+                  <th className="py-1.5">Detections</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-soc-border/40">
+                {episodes.data.map((ep) => (
+                  <tr key={ep.id}>
+                    <td className="py-1.5 pr-3 text-soc-text">{ep.entity_ip}</td>
+                    <td className="py-1.5 pr-3 text-soc-cyan">{ep.attack_family}</td>
+                    <td className="py-1.5 pr-3">
+                      <StatusBadge label={ep.status} />
+                    </td>
+                    <td className="py-1.5 pr-3">
+                      <StatusBadge label={ep.severity} />
+                    </td>
+                    <td className="py-1.5 pr-3">{ep.flow_count}</td>
+                    <td className="py-1.5">{ep.detection_count}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
 
       {completed.length > 0 && (
         <div className="flex items-center gap-3 text-xs">
