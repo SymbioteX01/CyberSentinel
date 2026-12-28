@@ -1,10 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
 import { RefreshCw, ShieldAlert } from "lucide-react";
 import { useMemo, useState } from "react";
+import { DetectionDetailDrawer } from "../components/DetectionDetailDrawer";
 import { EmptyStatePanel } from "../components/EmptyStatePanel";
 import { SearchBar } from "../components/SearchBar";
 import { StatusBadge } from "../components/StatusBadge";
-import { fetchDetections } from "../lib/api";
+import { DetectionItem, fetchDetections } from "../lib/api";
 
 const EVIDENCE_TIERS = [
   {
@@ -32,6 +33,7 @@ const EVIDENCE_TIERS = [
 export function TriagePage() {
   const [search, setSearch] = useState("");
   const [tierFilter, setTierFilter] = useState("ALL");
+  const [selectedDetection, setSelectedDetection] = useState<DetectionItem | null>(null);
 
   const detections = useQuery({
     queryKey: ["detections-list"],
@@ -139,8 +141,14 @@ export function TriagePage() {
             </thead>
             <tbody className="divide-y divide-soc-border">
               {filtered.map((d) => (
-                <tr key={d.id} className="hover:bg-soc-elevated/40">
-                  <td className="px-4 py-2.5 font-mono text-soc-text">{d.id.slice(0, 8)}</td>
+                <tr
+                  key={d.id}
+                  onClick={() => setSelectedDetection(d)}
+                  className="hover:bg-soc-elevated/40 cursor-pointer"
+                >
+                  <td className="px-4 py-2.5 font-mono text-soc-cyan underline-offset-2 hover:underline">
+                    {d.id.slice(0, 8)}
+                  </td>
                   <td className="px-4 py-2.5">
                     <StatusBadge label={d.evidence_tier} />
                   </td>
@@ -162,6 +170,11 @@ export function TriagePage() {
           </table>
         </section>
       )}
+
+      <DetectionDetailDrawer
+        detection={selectedDetection}
+        onClose={() => setSelectedDetection(null)}
+      />
     </div>
   );
 }
