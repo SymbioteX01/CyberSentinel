@@ -1,86 +1,200 @@
-# CyberSentinel Edge (v2.0)
+<div align="center">
 
-Offline-first, AI-assisted, explainable cybersecurity intelligence platform designed for resource-constrained institutions, SMEs, government offices, and isolated environments.
+<img src="https://capsule-render.vercel.app/api?type=waving&color=0:0f2027,50:2c5364,100:00e5ff&height=220&section=header&text=CyberSentinel%20Edge&fontSize=58&fontColor=ffffff&fontAlignY=36&desc=Offline-first%20%E2%80%A2%20Explainable%20%E2%80%A2%20AI-assisted%20Cyber%20Defence&descAlignY=58&descSize=18" width="100%" alt="CyberSentinel Edge">
 
-**Core Pipeline:** `DETECT → ANALYSE → ESCALATE → EXPLAIN → INVESTIGATE → RESPOND`
+<a href="https://github.com/SymbioteX01/CyberSentinel/actions/workflows/ci.yml"><img src="https://github.com/SymbioteX01/CyberSentinel/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+<a href="https://github.com/SymbioteX01/CyberSentinel/actions/workflows/supply-chain.yml"><img src="https://github.com/SymbioteX01/CyberSentinel/actions/workflows/supply-chain.yml/badge.svg" alt="Supply chain"></a>
+<a href="https://github.com/SymbioteX01/CyberSentinel/actions/workflows/sandbox-runtime-verification.yml"><img src="https://github.com/SymbioteX01/CyberSentinel/actions/workflows/sandbox-runtime-verification.yml/badge.svg" alt="Sandbox verification"></a>
+<img src="https://img.shields.io/badge/Status-2.0_alpha-orange?style=for-the-badge" alt="Status">
 
-## Architecture v2.0 (Lean, Secure, Edge-First)
+<img src="https://img.shields.io/badge/Python_3.12-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.12">
+<img src="https://img.shields.io/badge/FastAPI-009688?style=for-the-badge&logo=fastapi&logoColor=white" alt="FastAPI">
+<img src="https://img.shields.io/badge/PostgreSQL_16-4169E1?style=for-the-badge&logo=postgresql&logoColor=white" alt="PostgreSQL 16">
+<img src="https://img.shields.io/badge/DuckDB-FFF000?style=for-the-badge&logo=duckdb&logoColor=black" alt="DuckDB">
+<img src="https://img.shields.io/badge/scikit--learn-F7931E?style=for-the-badge&logo=scikitlearn&logoColor=white" alt="scikit--learn">
+<img src="https://img.shields.io/badge/React-20232A?style=for-the-badge&logo=react&logoColor=61DAFB" alt="React">
+<img src="https://img.shields.io/badge/TypeScript-3178C6?style=for-the-badge&logo=typescript&logoColor=white" alt="TypeScript">
+<img src="https://img.shields.io/badge/Vite-646CFF?style=for-the-badge&logo=vite&logoColor=white" alt="Vite">
+<img src="https://img.shields.io/badge/Tailwind_CSS-06B6D4?style=for-the-badge&logo=tailwindcss&logoColor=white" alt="Tailwind CSS">
+<img src="https://img.shields.io/badge/Docker-2496ED?style=for-the-badge&logo=docker&logoColor=white" alt="Docker">
 
-- **Backend:** FastAPI, Pydantic v2, SQLAlchemy 2.0, Alembic, PostgreSQL 16 (21 normalized tables, no partitioning), DuckDB + Apache Parquet.
-- **Ingestion & Sandbox:** Streaming CSV / Zeek JSON / Suricata `eve.json`, plus static sibling `packet-sandbox` (`network_mode: none`, `read_only: true`, `cap_drop: ALL`, non-root, zero `docker.sock`).
-- **ML & Explainability (CPU-Only):** Scikit-learn, XGBoost (JSON artifacts), Isolation Forest, calibrated probabilities, OOD abstention, asynchronous bounded SHAP, and Markov/logistic short-horizon behavioral escalation scoring.
-- **Frontend:** React, TypeScript, Vite, Tailwind CSS, TanStack Query, Zod — 5 consolidated MVP screens.
-- **Threat Intelligence & Reporting:** Compact offline MITRE ATT&CK STIX + Suricata rule metadata; JSON + sanitized printable HTML/Markdown dossiers.
+[🎯 Overview](#-overview) • [✨ Features](#-features) • [🔄 Pipeline](#-how-it-works) • [🚀 Quick Start](#-quick-start) • [🔐 Security](#-security) • [📚 Docs](#-documentation) • [👤 Author](#-author)
 
-## Five Epistemic Evidence Tiers
+</div>
 
-1. `CONFIRMED_RULE_MATCH` — Deterministic Suricata/Zeek signature match.
-2. `ML_SUSPICIOUS_CLASSIFICATION` — Calibrated supervised model prediction + SHAP + missing-evidence disclosure.
-3. `ANOMALY_REQUIRES_INVESTIGATION` — Unsupervised deviation (never auto-labeled an attack).
-4. `PROBABILISTIC_FORECAST` — Short-horizon behavioral escalation score with uncertainty bounds.
-5. `OUT_OF_DISTRIBUTION` — Input outside training support (rejected or marked uncertain).
+---
 
-## Foundation Documentation
+## 🎯 Overview
 
-- [Product Requirements](docs/PRODUCT_REQUIREMENTS.md)
-- [System Architecture](docs/SYSTEM_ARCHITECTURE.md)
-- [Database Design](docs/DATABASE_DESIGN.md)
-- [Security Threat Model](docs/SECURITY_THREAT_MODEL.md)
-- [Dataset Research](docs/DATASET_RESEARCH.md)
-- [ML Evaluation Strategy](docs/ML_EVALUATION_STRATEGY.md)
-- [Development Roadmap](docs/DEVELOPMENT_ROADMAP.md)
-- [SIH Problem Mapping](docs/SIH_PROBLEM_MAPPING.md)
+**CyberSentinel Edge** is a cybersecurity intelligence platform for resource-constrained institutions, SMEs, government offices and isolated environments. It runs on CPU only and is designed for an 8 GB machine.
 
-## Verified Local Dev Baseline
+> `DETECT → ANALYSE → ESCALATE → EXPLAIN → INVESTIGATE → RESPOND`
 
-- **OS / CPU / RAM:** Windows 10 Pro, Intel i3-5005U (2C/4T), `7.91 GB` RAM, Intel HD 5500 (CPU-only, no CUDA), `43.94 GB` free SSD.
-- Default resource profile is `CS_PROFILE=lean`. Do not run Docker, frontend builds, backend tests, and ML training concurrently on 8 GB hosts.
+## ✨ Features
 
-## Issue #8 Processing Pipeline (Implemented)
+| | Feature | Details |
+|:-:|---|---|
+| 📥 | **Safe ingestion** | Streaming CSV, Zeek JSON and Suricata `eve.json`, with quarantine and SHA-256 integrity checks |
+| 📦 | **Packet sandbox** | PCAP/PCAPNG analysis with Zeek and Suricata in a network-less, read-only container |
+| 🤖 | **ML detection** | Logistic Regression, Random Forest and Isolation Forest, with out-of-distribution flags |
+| 🔍 | **Explainable AI** | SHAP explanations for supervised model detections |
+| 🧩 | **Episode correlation** | Deduplicates related alerts into explainable episodes |
+| 📈 | **Escalation forecasting** | Short-horizon behavioural escalation scoring with uncertainty |
+| 🧠 | **Offline threat intel** | MITRE ATT&CK STIX and Suricata rule metadata |
+| 🚨 | **Incident workflow** | Triage, investigation and reports, with human approval for responses |
+| 🧾 | **Access & audit** | Role-based access control and verifiable audit logs |
 
-`UPLOAD → QUARANTINE → QUEUE → CLAIM → VALIDATE → PARSE → NORMALISE → PARQUET → DUCKDB → API → SOC UI`
+### 🏷️ Evidence Tiers
 
-- **Worker:** `python -m app.worker` (single lean worker default; `FOR UPDATE SKIP LOCKED` on PostgreSQL, atomic conditional update on SQLite, lease recovery, SHA-256 quarantine integrity check, crash-after-rename reconciliation).
-- **Ingestion APIs:** `POST /api/v1/ingestion/uploads`, `POST /api/v1/ingestion/uploads/{job_id}/queue`, `GET /api/v1/ingestion/uploads`, `GET /api/v1/ingestion/uploads/{job_id}`, `GET /api/v1/ingestion/uploads/{job_id}/status`.
-- **Analytics APIs (read-only DuckDB):** `GET /api/v1/analytics/{job_id}/{summary|protocols|endpoints|time-windows|candidates}`.
-- **Storage layout:** `data/{incoming,quarantine,validated,processed}` and `data/parquet/{staging,events}/<ingestion_id>/<profile>/`.
-- **Pending verification / deferred:** Live PostgreSQL 16 migrations (`0001`–`0004`) & native `SKIP LOCKED` concurrency tests, and live Docker `packet-sandbox` image build / `docker inspect` runtime isolation verification (Docker Desktop kept stopped on 7.91 GB RAM).
+Every finding says how much you can trust it.
 
-## Issue #9 Packet Sandbox (Implemented — Live Container Verification Pending)
+| Tier | Meaning |
+|---|---|
+| 🔴 `CONFIRMED_RULE_MATCH` | Deterministic Suricata/Zeek signature match |
+| 🟠 `ML_SUSPICIOUS_CLASSIFICATION` | Supervised model prediction, explainable with SHAP |
+| 🟡 `ANOMALY_REQUIRES_INVESTIGATION` | Unusual behaviour, never auto-labelled an attack |
+| 🔵 `PROBABILISTIC_FORECAST` | Short-horizon escalation estimate with uncertainty |
+| ⚪ `OUT_OF_DISTRIBUTION` | Input outside what the model was trained on |
 
-- **Capture Validator:** `backend/app/services/pcap_validator.py` (bounded-memory PCAP/PCAPNG header, linktype, snaplen, block-length, and SHA-256 validation).
-- **Sandbox Protocol:** `backend/app/services/sandbox_protocol.py` (`EngineMode`: `ZEEK` / `SURICATA` / sequential `BOTH`, strict untrusted output validation, fail-closed `UnavailableSandboxClient`).
-- **Hardened Runtime:** `network/sandbox/{Dockerfile,supervisor.py,entrypoint.sh,README.md}`, `network/zeek/offline.zeek`, `network/suricata/{suricata-offline.yaml,rules/local-mvp.rules}`.
-- **Migration:** `backend/alembic/versions/0004_packet_sandbox_metadata.py` (nullable sandbox provenance columns on `ingestion_jobs`).
+## 🔄 How It Works
 
-## Issue D1 — ML Detection Foundation (Implemented)
+```mermaid
+flowchart LR
+    A[📤 Upload] --> B[🔒 Quarantine] --> C[⚙️ Worker]
+    C --> D[✅ Validate and normalise]
+    D --> E[(Parquet and DuckDB)]
+    E --> F[🤖 Detect] --> G[🔍 Explain] --> H[🚨 Investigate]
+    H --> I[🖥️ SOC dashboard]
+```
 
-- **Versioned CNES Feature Contracts (`packages/cybersentinel_core`):** `ModelFeatureContract`, `get_profile_feature_contract()`, `validate_contract_compatibility()`, `extract_model_feature_row()`, `normalize_attack_label()`, `AttackTaxonomy`, and `ModelApprovalStatus` across `cnes_v1_minimal`, `cnes_v1_unidir`, and `cnes_v1_rich_pcap` (missing required features fail explicitly; optional features preserve missingness indicators; zero silent zero-fill).
-- **Dataset Prep & Leakage Prevention (`backend/app/ml/{dataset_prep,splitting}.py`):** Supports `ton_iot`, `unsw_nb15`, `cicids2017_clean`, and `cnes_parquet` CSV/Parquet sources with source SHA-256 manifests, duplicate/malformed row rejection reporting, 4-way (`train` / `val` / `calib` / `test`) temporal+embargo and capture-group splits, and automated leakage checks.
-- **CPU-First Training & Safe Artifacts (`backend/app/ml/{models_runtime,serialization,evaluation,trainer}.py`):** Standalone offline CLI (`python -m app.ml.trainer`) training Logistic Regression, Random Forest (`n_jobs <= 2`), and benign-only Isolation Forest exported to SHA-256-verified pure-NumPy JSON format `cs_ml_json_v1` (zero `pickle`/`joblib` deserialization; `xgboost` omitted as optional/not installed). Only DB-`approved` active models with matching SHA-256 and feature contract load for inference.
-- **Real Parquet Inference & APIs (`backend/app/ml/inference.py`, `backend/app/api/{detections,models}.py`):** Transactional, idempotent inference over verified `events.parquet` with `ML_SUSPICIOUS_CLASSIFICATION`, `ANOMALY_REQUIRES_INVESTIGATION`, `OUT_OF_DISTRIBUTION`, and existing `CONFIRMED_RULE_MATCH` evidence tiers (never `PROBABILISTIC_FORECAST` in D1), RBAC + object-level authorization, audit logging, model approval/rollback (`POST /api/v1/models/{model_id}/approve|rollback`), and Alembic migration `0006_ml_detection_foundation`.
-- **Dataset & Scope Honesty:** Public benchmark datasets (`TON_IoT`, `UNSW-NB15`, cleaned `CICIDS2017`) are not bundled or auto-downloaded in the repo, so full benchmark evaluation runs remain pending local dataset provisioning.
+## 📂 Project Structure
 
-## Issue D2 — Explainable AI / SHAP (Implemented)
+```text
+CyberSentinel/
+├── backend/          FastAPI app, worker, ML, Alembic migrations, tests
+├── frontend/         React + TypeScript SOC dashboard
+├── packages/         cybersentinel_core shared library
+├── network/          Packet sandbox, Zeek and Suricata configs
+├── infrastructure/   Docker Compose files
+├── scripts/          Verification, benchmark and release tools
+├── samples/          Demo Zeek connection log
+└── docs/             Design, security and operations documents
+```
 
-- **Pure-NumPy / Python SHAP Engine (`backend/app/ml/explainer.py`):** Operates directly on SHA-256-verified `cs_ml_json_v1` artifacts (`zero pickle/joblib`, zero external cloud APIs, zero heavyweight `shap`/`numba` dependencies):
-  - **Logistic Regression (`shap_linear`):** Exact Interventional Linear SHAP in `raw_log_odds` space (`exact_interventional_linear_shap` using stored `training_background_mean`, or explicitly disclosed `zero_reference_linear_shap_approx` on legacy artifacts missing training means).
-  - **Random Forest (`shap_tree`):** Exact Lundberg et al. Algorithm 1 path-dependent TreeSHAP in `raw_probability` space using exported `weighted_n_node_samples` (`exact_tree_path_dependent_shap`, or explicitly disclosed `unweighted_cover_tree_path_dependent_shap_approx` on legacy artifacts).
-  - **Unsupported & OOD Handling:** Unsupervised `isolation_forest` and `CONFIRMED_RULE_MATCH` detections fail closed (`422`); out-of-distribution (`is_ood=True`) classifier detections emit `completed_with_ood_warning` with explicit extrapolation warnings.
-- **Versioned XAI Data Model & Migration (`0007_xai_explanations_d2`):** Extends `xai_explanations` (preserving 22 tables) with `explanation_schema_version = 'xai_v1'`, `explanation_method`, `explanation_version`, `output_space`, `model_output`, `model_artifact_sha256`, `feature_schema_version`, `feature_profile`, `feature_values_json`, `limitations_json`, `provenance_json`, and `explanation_status` without reading full Parquet files on demand (`FlaggedEvent.feature_summary` re-validated through `extract_model_feature_row`).
-- **Authenticated XAI APIs (`backend/app/api/explanations.py`):** `POST /api/v1/explanations/run/{detection_id}`, `GET /api/v1/explanations`, `GET /api/v1/explanations/by-detection/{detection_id}`, and `GET /api/v1/explanations/{explanation_id}` with RBAC, analyst job-ownership checks, pre-commit model lock re-verification, idempotent concurrency, and IP-free audit logging.
-- **Future Milestones:** Episode correlation/deduplication (**D3**) and short-horizon escalation forecasting (`PROBABILISTIC_FORECAST`, **D4**) remain deferred.
+## 🚀 Quick Start
 
-## Issue D3 — Episode Correlation & Alert Deduplication (Implemented)
+**You need:** Python 3.12, Node.js 22 and Git. Commands are for Bash (Linux, macOS or Git Bash on Windows).
 
-- **Deterministic Multi-Factor Engine (`backend/app/ml/correlation.py`, `d3_corr_v1`):** Transforms raw individual `Detection` rows into explainable `Episode` groups strictly keyed on `(owner_id, src_ip, dst_ip, protocol, dst_port_or_wildcard, category_key)` with bounded sliding `window_seconds` (`60..86400`, default `900`) and `max_gap_seconds` (`30..3600`, default `300`) — never merging on `src_ip` alone or missing-IP sentinels (`0.0.0.0`), and isolating tenants across `owner_id`.
-- **Alert Deduplication & Epistemic Separation:** Multi-model detections flagging the same `FlaggedEvent` increment `detection_count` and `duplicate_event_count` (`is_duplicate_event=True`) without inflating unique `flow_count`. Keeps `max_detection_confidence`, structural `correlation_strength`, deterministic `severity`, and `incident_confirmed` strictly separate.
-- **Explicit Lifecycle & Governance (`0008_episode_correlation_d3`):** Implements `open -> active -> quiescent -> closed` (preserving the 22-table invariant), automatic reopening `quiescent -> active` on newly correlated evidence within window, `closed` immunity from auto-correlation, admin-only `closed -> open` reopening with mandatory reason, PostgreSQL per-key advisory locking (`pg_advisory_xact_lock`) + `FOR UPDATE` + `uq_episode_detections_detection_id`, and idempotent human-initiated incident promotion (`POST /api/v1/episodes/{episode_id}/promote-incident`).
-- **Authenticated Episode APIs (`backend/app/api/episodes.py`):** `POST /api/v1/episodes/correlate`, `GET /api/v1/episodes`, `GET /api/v1/episodes/{episode_id}`, `GET /api/v1/episodes/{episode_id}/detections`, `GET /api/v1/episodes/{episode_id}/timeline`, `POST /api/v1/episodes/{episode_id}/status`, and `POST /api/v1/episodes/{episode_id}/promote-incident` with RBAC and analyst job-ownership isolation.
-- **Future Milestone:** Short-horizon probabilistic escalation forecasting (`PROBABILISTIC_FORECAST`, **D4**) remains deferred.
+```bash
+git clone https://github.com/SymbioteX01/CyberSentinel.git
+cd CyberSentinel
+```
 
-## Security Notice
+**1️⃣ Backend** (uses a local SQLite database for development)
 
-- Never commit `.env`, credentials, raw PCAPs, or sensitive logs.
-- All response recommendations require explicit human approval.
-- Network testing must occur solely in authorized, isolated lab environments.
+```bash
+python -m venv .venv
+source .venv/bin/activate        # Git Bash: source .venv/Scripts/activate
+pip install -e ./packages/cybersentinel_core
+pip install -r backend/requirements.txt
+
+cd backend
+mkdir -p data
+export COOKIE_SECURE=false       # local http only
+alembic upgrade head
+uvicorn app.main:app --reload
+```
+
+API docs: `http://localhost:8000/api/docs`
+
+**2️⃣ Worker** (second terminal, from `backend/` with the virtual environment active)
+
+```bash
+python -m app.worker
+```
+
+**3️⃣ Frontend** (third terminal, from the project root)
+
+```bash
+cd frontend
+npm ci
+npm run dev
+```
+
+Dashboard: `http://localhost:5173`
+
+> ℹ️ There is no public sign-up or bundled admin seed script, so the first user has to be added to the database manually.
+
+<details>
+<summary><b>🐘 Use PostgreSQL 16 with Docker</b></summary>
+<br>
+
+Copy the environment file, replace every `CHANGE_ME` value, then start the database:
+
+```bash
+cp .env.example .env
+docker compose --env-file .env -f infrastructure/docker/docker-compose.yml up -d postgres
+```
+
+</details>
+
+<details>
+<summary><b>🧪 Run the tests</b></summary>
+<br>
+
+From the project root:
+
+```bash
+pip install pytest ruff
+pytest packages/cybersentinel_core/tests -v
+PYTHONPATH=backend pytest backend/tests -v
+cd frontend && npm run typecheck && npm test -- --run
+```
+
+</details>
+
+## 🔐 Security
+
+- 🚫 The packet sandbox has no network, no Docker socket and no Linux capabilities
+- 👤 It runs as a non-root user on a read-only filesystem
+- 🔑 Argon2id password hashing and short-lived access tokens
+- ✋ All response recommendations need explicit human approval
+- ⚠️ Never commit `.env`, credentials, raw captures or sensitive logs
+- 🧪 Test only in authorised, isolated lab environments
+
+## 📌 Project Status
+
+This is an **alpha** release. Public benchmark datasets are not bundled, so full model benchmark results are still pending. Absence of an alert does **not** prove traffic is safe.
+
+## 📚 Documentation
+
+| | Document |
+|:-:|---|
+| 📋 | [Product Requirements](docs/PRODUCT_REQUIREMENTS.md) |
+| 🏗️ | [System Architecture](docs/SYSTEM_ARCHITECTURE.md) |
+| 🗄️ | [Database Design](docs/DATABASE_DESIGN.md) |
+| 🛡️ | [Security Threat Model](docs/SECURITY_THREAT_MODEL.md) |
+| 🧪 | [ML Evaluation Strategy](docs/ML_EVALUATION_STRATEGY.md) |
+| 📚 | [Dataset Research](docs/DATASET_RESEARCH.md) |
+| 🗺️ | [Development Roadmap](docs/DEVELOPMENT_ROADMAP.md) |
+| 🎯 | [SIH Problem Mapping](docs/SIH_PROBLEM_MAPPING.md) |
+| 🧠 | [Threat Intelligence](docs/MILESTONE_F_THREAT_INTEL.md) |
+| 📦 | [Offline Installation](docs/deployment/OFFLINE_INSTALLATION.md) |
+| 🚢 | [Deployment Architecture](docs/deployment/DEPLOYMENT_ARCHITECTURE.md) |
+| 📟 | [Operations Runbook](docs/deployment/OPERATIONS_RUNBOOK.md) |
+
+## 👤 Author
+
+<div align="center">
+
+**Ayush Amol Navale**
+
+<a href="https://github.com/SymbioteX01"><img src="https://img.shields.io/badge/GitHub-181717?style=for-the-badge&logo=github&logoColor=white" alt="GitHub"></a>
+<a href="https://symbiotex01.github.io/ayushverse_part-2/"><img src="https://img.shields.io/badge/Portfolio-ff2e63?style=for-the-badge&logo=githubpages&logoColor=white" alt="Portfolio"></a>
+<a href="mailto:ayushnavale210@gmail.com"><img src="https://img.shields.io/badge/Email-EA4335?style=for-the-badge&logo=gmail&logoColor=white" alt="Email"></a>
+
+⭐ **Star this repository if you find it useful** ⭐
+
+[⬆️ Back to top](#-overview)
+
+</div>
